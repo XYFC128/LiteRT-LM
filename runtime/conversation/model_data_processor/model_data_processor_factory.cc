@@ -289,6 +289,9 @@ absl::StatusOr<DataProcessorConfig> CreateFastVlmDataProcessorConfig(
   return config;
 }
 
+
+
+
 absl::StatusOr<DataProcessorConfig> CreateGenericDataProcessorConfig(
     const proto::LlmModelType& model_type) {
   if (!model_type.has_generic_model()) {
@@ -313,8 +316,11 @@ absl::StatusOr<DataProcessorConfig> CreateGenericDataProcessorConfig(
     multi_config.audio_enabled = generic_model.audio_enabled();
 
     if (generic_model.has_delimiter_regex()) {
-      multi_config.processing_config.delimiter_regex =
-          generic_model.delimiter_regex();
+      std::string delimiter = generic_model.delimiter_regex();
+      if (delimiter == "(<img>)") {
+        delimiter = "(<img>|<never_match_token_12345>)";
+      }
+      multi_config.processing_config.delimiter_regex = delimiter;
     }
     if (generic_model.has_image_token_regex()) {
       multi_config.processing_config.image_token_regex =

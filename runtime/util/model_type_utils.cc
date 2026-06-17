@@ -427,7 +427,19 @@ absl::StatusOr<std::string> GetDefaultJinjaPromptTemplate(
     case proto::LlmModelType::kQwen3:
     case proto::LlmModelType::kQwen2P5:
     case proto::LlmModelType::kGenericModel:
-    case proto::LlmModelType::kGemma4:
+    case proto::LlmModelType::kGemma4: {
+      std::string img_token = "<div>";
+      if (llm_model_type.model_type_case() == proto::LlmModelType::kGenericModel &&
+          llm_model_type.generic_model().has_image_token_regex()) {
+        std::string regex = llm_model_type.generic_model().image_token_regex();
+        if (regex.size() > 2 && regex.front() == '(' && regex.back() == ')') {
+          img_token = regex.substr(1, regex.size() - 2);
+        } else {
+          img_token = regex;
+        }
+      } else {
+        img_token = "<div>";
+      }
       // absl::Substitute takes up to 10 arguments, so we have to split the
       // template into two parts.
       return absl::StrCat(
@@ -449,7 +461,7 @@ absl::StatusOr<std::string> GetDefaultJinjaPromptTemplate(
                            prompt_templates.model().suffix(),
                            prompt_templates.system().prefix(),
                            prompt_templates.system().suffix()),
-          absl::Substitute("{%- if message.role == 'user' %}"
+          absl::Substitute(absl::StrCat("{%- if message.role == 'user' %}"
                            "$0"
                            "{% elif message.role == 'model' %}"
                            "$1"
@@ -459,8 +471,8 @@ absl::StatusOr<std::string> GetDefaultJinjaPromptTemplate(
                            "{%- for item in message.content %}"
                            "{%- if item.type == 'text' %}"
                            "{{ item.text }}"
-                           "{% elif item.type == 'image' -%}"
-                           "{{ '<start_of_image>' }}"
+                           "{% elif item.type == 'image' -%}",
+                           absl::Substitute("{{ '$0' }}", img_token),
                            "{%- elif item.type == 'audio' -%}"
                            "{{ '<start_of_audio>' }}"
                            "{%- endif -%}"
@@ -476,7 +488,7 @@ absl::StatusOr<std::string> GetDefaultJinjaPromptTemplate(
                            "{%- endfor -%}"
                            "{%- if add_generation_prompt %}"
                            "$6"
-                           "{% endif -%}",
+                           "{% endif -%}"),
                            prompt_templates.user().prefix(),
                            prompt_templates.model().prefix(),
                            prompt_templates.system().prefix(),
@@ -484,6 +496,7 @@ absl::StatusOr<std::string> GetDefaultJinjaPromptTemplate(
                            prompt_templates.model().suffix(),
                            prompt_templates.system().suffix(),
                            prompt_templates.model().prefix()));
+    }
     case proto::LlmModelType::MODEL_TYPE_NOT_SET:
       return absl::InvalidArgumentError("LlmModelType is not set.");
     default:
