@@ -32,19 +32,37 @@ cc_binary(
     ],
     copts = ["-fvisibility=hidden"],
     features = ["-legacy_whole_archive"],
+    # NOTE: filegroup name must differ from the source filename (litert_lm_api.map)
+    # to avoid a Bazel self-referencing cycle during Android cross-compilation
+    # analysis. "litert_lm_api_mapfile" is the renamed filegroup.
+    additional_linker_inputs = select({
+        "@platforms//os:macos": [],
+        "@platforms//os:windows": [],
+        "//conditions:default": ["//python/litert_lm:litert_lm_api_mapfile"],
+    }),
     linkopts = select({
         "@platforms//os:macos": [],
         "@platforms//os:windows": [],
         "//conditions:default": [
             # Report unresolved symbol references as errors during linking.
             "-Wl,--no-undefined",
-            # Strip all symbols to reduce library size (debug info is removed).
-            "-Wl,--strip-all",
-            # Remove unused sections/functions to further reduce library size.
+            # Remove unused sections/functions to reduce library size.
             "-Wl,--gc-sections",
-            # Ensure symbols are resolved internally first.
-            "-Wl,-Bsymbolic",
-            # Update the rpath
+            # NOTE: -Wl,-Bsymbolic removed — on Android it forces GOT entries
+            # into the RELRO segment which then gets write-protected before
+            # global constructors run, causing SEGV_ACCERR (code 2) at dlopen.
+            # NOTE: -Wl,--strip-all removed — too aggressive for Android;
+            # strips entries that the dynamic linker may still need at load time.
+            # Whitelist only litert_lm_* C API symbols. Hides protobuf/abseil/TF
+            # symbols from the .dynsym so the system's libprotobuf-cpp-lite.so
+            # cannot find our statically-linked copy and conflict with it —
+            # causing SEGV_ACCERR in the system protobuf's global constructor.
+            # llvm-objcopy cannot modify .dynsym post-build; this must be done
+            # at link time via the version script.
+            "-Wl,--version-script=$(location //python/litert_lm:litert_lm_api_mapfile)",
+            # Update the rpath (--enable-new-dtags produces DT_RUNPATH, which
+            # Android's linker supports; DT_RPATH alone is ignored on Android).
+            "-Wl,--enable-new-dtags",
             "-Wl,-rpath,$$ORIGIN",
         ],
     }),
@@ -217,6 +235,11 @@ py_test(
         "@absl_py//absl/testing:parameterized",
     ],
     imports = [".."],
+)
+
+filegroup(
+    name = "litert_lm_api_mapfile",
+    srcs = ["litert_lm_api.map"],
 )
 
 load("@rules_python//python:packaging.bzl", "py_package", "py_wheel")

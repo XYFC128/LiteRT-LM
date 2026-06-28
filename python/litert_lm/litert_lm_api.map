@@ -1,0 +1,6 @@
+{
+  global:
+    litert_lm_*;
+  local:
+    *;
+};
