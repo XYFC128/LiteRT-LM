@@ -23,13 +23,13 @@
 #include <variant>
 #include <vector>
 
-#include "absl/functional/any_invocable.h"  // from @com_google_absl
-#include "absl/log/absl_log.h"  // from @com_google_absl
-#include "absl/status/status.h"  // from @com_google_absl
-#include "absl/status/statusor.h"  // from @com_google_absl
-#include "absl/strings/string_view.h"  // from @com_google_absl
-#include "absl/time/time.h"  // from @com_google_absl
-#include "nlohmann/json.hpp"  // from @nlohmann_json
+#include "absl/functional/any_invocable.h" // from @com_google_absl
+#include "absl/log/absl_log.h"             // from @com_google_absl
+#include "absl/status/status.h"            // from @com_google_absl
+#include "absl/status/statusor.h"          // from @com_google_absl
+#include "absl/strings/string_view.h"      // from @com_google_absl
+#include "absl/time/time.h"                // from @com_google_absl
+#include "nlohmann/json.hpp"               // from @nlohmann_json
 #include "runtime/conversation/conversation.h"
 #include "runtime/conversation/io_types.h"
 #include "runtime/conversation/model_data_processor/config_registry.h"
@@ -43,12 +43,13 @@
 #include "runtime/proto/llm_metadata.pb.h"
 #include "runtime/proto/sampler_params.pb.h"
 #include "runtime/proto/token.pb.h"
+#include "runtime/util/gpu_mem_trace.h"
 #include "runtime/util/logging.h"
 
 namespace {
 
-absl::AnyInvocable<void(absl::StatusOr<litert::lm::Responses>)> CreateCallback(
-    LiteRtLmStreamCallback callback, void* callback_data) {
+absl::AnyInvocable<void(absl::StatusOr<litert::lm::Responses>)>
+CreateCallback(LiteRtLmStreamCallback callback, void *callback_data) {
   return [callback,
           callback_data](absl::StatusOr<litert::lm::Responses> responses) {
     if (!responses.ok()) {
@@ -67,7 +68,7 @@ absl::AnyInvocable<void(absl::StatusOr<litert::lm::Responses>)> CreateCallback(
       callback(callback_data, /*text=*/nullptr, /*is_final=*/true,
                "CANCELLED.");
     } else {
-      for (const auto& text : responses->GetTexts()) {
+      for (const auto &text : responses->GetTexts()) {
         callback(callback_data, text.data(), /*is_final=*/false,
                  /*error_message=*/nullptr);
       }
@@ -76,25 +77,25 @@ absl::AnyInvocable<void(absl::StatusOr<litert::lm::Responses>)> CreateCallback(
 }
 
 absl::AnyInvocable<void(absl::StatusOr<litert::lm::Message>)>
-CreateConversationCallback(LiteRtLmStreamCallback callback, void* user_data) {
+CreateConversationCallback(LiteRtLmStreamCallback callback, void *user_data) {
   return [callback, user_data](absl::StatusOr<litert::lm::Message> message) {
     if (!message.ok()) {
       std::string error_str = message.status().ToString();
-      callback(user_data, nullptr, true, const_cast<char*>(error_str.c_str()));
+      callback(user_data, nullptr, true, const_cast<char *>(error_str.c_str()));
       return;
     }
-    if (message->empty()) {  // End of stream marker
+    if (message->empty()) { // End of stream marker
       callback(user_data, nullptr, true, nullptr);
     } else {
       std::string json_str = message->dump();
-      callback(user_data, const_cast<char*>(json_str.c_str()), false, nullptr);
+      callback(user_data, const_cast<char *>(json_str.c_str()), false, nullptr);
     }
   };
 }
 
-std::optional<litert::lm::DataProcessorArguments> GetDataProcessorArguments(
-    const litert::lm::Conversation* conversation,
-    const int visual_token_budget) {
+std::optional<litert::lm::DataProcessorArguments>
+GetDataProcessorArguments(const litert::lm::Conversation *conversation,
+                          const int visual_token_budget) {
   bool is_gemma4 = conversation->GetConfig()
                        .GetSessionConfig()
                        .GetLlmModelType()
@@ -106,9 +107,10 @@ std::optional<litert::lm::DataProcessorArguments> GetDataProcessorArguments(
   return std::nullopt;
 }
 
-litert::lm::OptionalArgs CreateOptionalArgs(
-    const litert::lm::Conversation* conversation, const char* extra_context,
-    std::optional<int> visual_token_budget) {
+litert::lm::OptionalArgs
+CreateOptionalArgs(const litert::lm::Conversation *conversation,
+                   const char *extra_context,
+                   std::optional<int> visual_token_budget) {
   litert::lm::OptionalArgs litert_lm_optional_args;
   if (extra_context) {
     auto extra_context_json =
@@ -124,36 +126,36 @@ litert::lm::OptionalArgs CreateOptionalArgs(
   return litert_lm_optional_args;
 }
 
-std::vector<litert::lm::InputData> ToEngineInputData(
-    const LiteRtLmInputData* inputs, size_t num_inputs) {
+std::vector<litert::lm::InputData>
+ToEngineInputData(const LiteRtLmInputData *inputs, size_t num_inputs) {
   std::vector<litert::lm::InputData> engine_inputs;
   engine_inputs.reserve(num_inputs);
   for (size_t i = 0; i < num_inputs; ++i) {
     switch (inputs[i].type) {
-      case kLiteRtLmInputDataTypeText:
-        engine_inputs.emplace_back(litert::lm::InputText(std::string(
-            static_cast<const char*>(inputs[i].data), inputs[i].size)));
-        break;
-      case kLiteRtLmInputDataTypeImage:
-        engine_inputs.emplace_back(litert::lm::InputImage(std::string(
-            static_cast<const char*>(inputs[i].data), inputs[i].size)));
-        break;
-      case kLiteRtLmInputDataTypeImageEnd:
-        engine_inputs.emplace_back(litert::lm::InputImageEnd());
-        break;
-      case kLiteRtLmInputDataTypeAudio:
-        engine_inputs.emplace_back(litert::lm::InputAudio(std::string(
-            static_cast<const char*>(inputs[i].data), inputs[i].size)));
-        break;
-      case kLiteRtLmInputDataTypeAudioEnd:
-        engine_inputs.emplace_back(litert::lm::InputAudioEnd());
-        break;
+    case kLiteRtLmInputDataTypeText:
+      engine_inputs.emplace_back(litert::lm::InputText(std::string(
+          static_cast<const char *>(inputs[i].data), inputs[i].size)));
+      break;
+    case kLiteRtLmInputDataTypeImage:
+      engine_inputs.emplace_back(litert::lm::InputImage(std::string(
+          static_cast<const char *>(inputs[i].data), inputs[i].size)));
+      break;
+    case kLiteRtLmInputDataTypeImageEnd:
+      engine_inputs.emplace_back(litert::lm::InputImageEnd());
+      break;
+    case kLiteRtLmInputDataTypeAudio:
+      engine_inputs.emplace_back(litert::lm::InputAudio(std::string(
+          static_cast<const char *>(inputs[i].data), inputs[i].size)));
+      break;
+    case kLiteRtLmInputDataTypeAudioEnd:
+      engine_inputs.emplace_back(litert::lm::InputAudioEnd());
+      break;
     }
   }
   return engine_inputs;
 }
 
-}  // namespace
+} // namespace
 
 using ::litert::lm::Conversation;
 using ::litert::lm::ConversationConfig;
@@ -247,44 +249,44 @@ void litert_lm_set_min_log_level(int level) {
 
 SamplerParameters::Type ToSamplerParametersType(LiteRtLmSamplerType type) {
   switch (type) {
-    case kLiteRtLmSamplerTypeUnspecified:
-      return SamplerParameters::TYPE_UNSPECIFIED;
-    case kLiteRtLmSamplerTypeTopK:
-      return SamplerParameters::TOP_K;
-    case kLiteRtLmSamplerTypeTopP:
-      return SamplerParameters::TOP_P;
-    case kLiteRtLmSamplerTypeGreedy:
-      return SamplerParameters::GREEDY;
+  case kLiteRtLmSamplerTypeUnspecified:
+    return SamplerParameters::TYPE_UNSPECIFIED;
+  case kLiteRtLmSamplerTypeTopK:
+    return SamplerParameters::TOP_K;
+  case kLiteRtLmSamplerTypeTopP:
+    return SamplerParameters::TOP_P;
+  case kLiteRtLmSamplerTypeGreedy:
+    return SamplerParameters::GREEDY;
   }
   return SamplerParameters::TYPE_UNSPECIFIED;
 }
 
-LiteRtLmSessionConfig* litert_lm_session_config_create() {
-  auto* c_config = new LiteRtLmSessionConfig;
+LiteRtLmSessionConfig *litert_lm_session_config_create() {
+  auto *c_config = new LiteRtLmSessionConfig;
   c_config->config =
       std::make_unique<SessionConfig>(SessionConfig::CreateDefault());
   return c_config;
 }
 
 void litert_lm_session_config_set_max_output_tokens(
-    LiteRtLmSessionConfig* config, int max_output_tokens) {
+    LiteRtLmSessionConfig *config, int max_output_tokens) {
   if (config && config->config) {
     config->config->SetMaxOutputTokens(max_output_tokens);
   }
 }
 
 void litert_lm_session_config_set_apply_prompt_template(
-    LiteRtLmSessionConfig* config, bool apply_prompt_template) {
+    LiteRtLmSessionConfig *config, bool apply_prompt_template) {
   if (config && config->config) {
     config->config->SetApplyPromptTemplateInSession(apply_prompt_template);
   }
 }
 
 void litert_lm_session_config_set_sampler_params(
-    LiteRtLmSessionConfig* config,
-    const LiteRtLmSamplerParams* sampler_params) {
+    LiteRtLmSessionConfig *config,
+    const LiteRtLmSamplerParams *sampler_params) {
   if (config && config->config && sampler_params) {
-    SamplerParameters& params = config->config->GetMutableSamplerParams();
+    SamplerParameters &params = config->config->GetMutableSamplerParams();
 
     params.set_type(ToSamplerParametersType(sampler_params->type));
 
@@ -295,59 +297,59 @@ void litert_lm_session_config_set_sampler_params(
   }
 }
 
-void litert_lm_session_config_delete(LiteRtLmSessionConfig* config) {
+void litert_lm_session_config_delete(LiteRtLmSessionConfig *config) {
   delete config;
 }
 
-LiteRtLmConversationConfig* litert_lm_conversation_config_create() {
+LiteRtLmConversationConfig *litert_lm_conversation_config_create() {
   return new LiteRtLmConversationConfig;
 }
 
 void litert_lm_conversation_config_set_session_config(
-    LiteRtLmConversationConfig* config,
-    const LiteRtLmSessionConfig* session_config) {
+    LiteRtLmConversationConfig *config,
+    const LiteRtLmSessionConfig *session_config) {
   if (config && session_config && session_config->config) {
     config->session_config = *session_config->config;
   }
 }
 
 void litert_lm_conversation_config_set_system_message(
-    LiteRtLmConversationConfig* config, const char* system_message_json) {
+    LiteRtLmConversationConfig *config, const char *system_message_json) {
   if (config && system_message_json) {
     config->system_message_json = system_message_json;
   }
 }
 
-void litert_lm_conversation_config_set_tools(LiteRtLmConversationConfig* config,
-                                             const char* tools_json) {
+void litert_lm_conversation_config_set_tools(LiteRtLmConversationConfig *config,
+                                             const char *tools_json) {
   if (config && tools_json) {
     config->tools_json = tools_json;
   }
 }
 
 void litert_lm_conversation_config_set_messages(
-    LiteRtLmConversationConfig* config, const char* messages_json) {
+    LiteRtLmConversationConfig *config, const char *messages_json) {
   if (config && messages_json) {
     config->messages_json = messages_json;
   }
 }
 
 void litert_lm_conversation_config_set_extra_context(
-    LiteRtLmConversationConfig* config, const char* extra_context_json) {
+    LiteRtLmConversationConfig *config, const char *extra_context_json) {
   if (config && extra_context_json) {
     config->extra_context_json = extra_context_json;
   }
 }
 
 void litert_lm_conversation_config_set_enable_constrained_decoding(
-    LiteRtLmConversationConfig* config, bool enable_constrained_decoding) {
+    LiteRtLmConversationConfig *config, bool enable_constrained_decoding) {
   if (config) {
     config->enable_constrained_decoding = enable_constrained_decoding;
   }
 }
 
 void litert_lm_conversation_config_set_filter_channel_content_from_kv_cache(
-    LiteRtLmConversationConfig* config,
+    LiteRtLmConversationConfig *config,
     bool filter_channel_content_from_kv_cache) {
   if (config) {
     config->filter_channel_content_from_kv_cache =
@@ -355,30 +357,30 @@ void litert_lm_conversation_config_set_filter_channel_content_from_kv_cache(
   }
 }
 
-void litert_lm_conversation_config_delete(LiteRtLmConversationConfig* config) {
+void litert_lm_conversation_config_delete(LiteRtLmConversationConfig *config) {
   delete config;
 }
 
-LiteRtLmConversationOptionalArgs*
+LiteRtLmConversationOptionalArgs *
 litert_lm_conversation_optional_args_create() {
   return new LiteRtLmConversationOptionalArgs;
 }
 
 void litert_lm_conversation_optional_args_set_visual_token_budget(
-    LiteRtLmConversationOptionalArgs* args, int visual_token_budget) {
+    LiteRtLmConversationOptionalArgs *args, int visual_token_budget) {
   if (args) {
     args->visual_token_budget = visual_token_budget;
   }
 }
 
 void litert_lm_conversation_optional_args_delete(
-    LiteRtLmConversationOptionalArgs* args) {
+    LiteRtLmConversationOptionalArgs *args) {
   delete args;
 }
 
-LiteRtLmEngineSettings* litert_lm_engine_settings_create(
-    const char* model_path, const char* backend_str,
-    const char* vision_backend_str, const char* audio_backend_str) {
+LiteRtLmEngineSettings *litert_lm_engine_settings_create(
+    const char *model_path, const char *backend_str,
+    const char *vision_backend_str, const char *audio_backend_str) {
   auto model_assets = ModelAssets::Create(model_path);
   if (!model_assets.ok()) {
     ABSL_LOG(ERROR) << "Failed to create model assets: "
@@ -419,25 +421,25 @@ LiteRtLmEngineSettings* litert_lm_engine_settings_create(
     return nullptr;
   }
 
-  auto* c_settings = new LiteRtLmEngineSettings;
+  auto *c_settings = new LiteRtLmEngineSettings;
   c_settings->settings =
       std::make_unique<EngineSettings>(*std::move(engine_settings));
   return c_settings;
 }
 
-void litert_lm_engine_settings_delete(LiteRtLmEngineSettings* settings) {
+void litert_lm_engine_settings_delete(LiteRtLmEngineSettings *settings) {
   delete settings;
 }
 
 void litert_lm_engine_settings_set_max_num_tokens(
-    LiteRtLmEngineSettings* settings, int max_num_tokens) {
+    LiteRtLmEngineSettings *settings, int max_num_tokens) {
   if (settings && settings->settings) {
     settings->settings->GetMutableMainExecutorSettings().SetMaxNumTokens(
         max_num_tokens);
   }
 }
 void litert_lm_engine_settings_set_parallel_file_section_loading(
-    LiteRtLmEngineSettings* settings, bool parallel_file_section_loading) {
+    LiteRtLmEngineSettings *settings, bool parallel_file_section_loading) {
   if (settings && settings->settings) {
     settings->settings->SetParallelFileSectionLoading(
         parallel_file_section_loading);
@@ -445,15 +447,15 @@ void litert_lm_engine_settings_set_parallel_file_section_loading(
 }
 
 void litert_lm_engine_settings_set_max_num_images(
-    LiteRtLmEngineSettings* settings, int max_num_images) {
+    LiteRtLmEngineSettings *settings, int max_num_images) {
   if (settings && settings->settings) {
     settings->settings->GetMutableMainExecutorSettings().SetMaxNumImages(
         max_num_images);
   }
 }
 
-void litert_lm_engine_settings_set_cache_dir(LiteRtLmEngineSettings* settings,
-                                             const char* cache_dir) {
+void litert_lm_engine_settings_set_cache_dir(LiteRtLmEngineSettings *settings,
+                                             const char *cache_dir) {
   if (settings && settings->settings) {
     settings->settings->GetMutableMainExecutorSettings().SetCacheDir(cache_dir);
 
@@ -470,7 +472,7 @@ void litert_lm_engine_settings_set_cache_dir(LiteRtLmEngineSettings* settings,
 }
 
 void litert_lm_engine_settings_set_litert_dispatch_lib_dir(
-    LiteRtLmEngineSettings* settings, const char* lib_dir) {
+    LiteRtLmEngineSettings *settings, const char *lib_dir) {
   if (settings && settings->settings && lib_dir) {
     settings->settings->GetMutableMainExecutorSettings()
         .SetLitertDispatchLibDir(lib_dir);
@@ -478,14 +480,14 @@ void litert_lm_engine_settings_set_litert_dispatch_lib_dir(
 }
 
 void litert_lm_engine_settings_enable_benchmark(
-    LiteRtLmEngineSettings* settings) {
+    LiteRtLmEngineSettings *settings) {
   if (settings && settings->settings) {
     settings->settings->GetMutableBenchmarkParams();
   }
 }
 
 void litert_lm_engine_settings_set_num_prefill_tokens(
-    LiteRtLmEngineSettings* settings, int num_prefill_tokens) {
+    LiteRtLmEngineSettings *settings, int num_prefill_tokens) {
   if (settings && settings->settings) {
     settings->settings->GetMutableBenchmarkParams().set_num_prefill_tokens(
         num_prefill_tokens);
@@ -493,7 +495,7 @@ void litert_lm_engine_settings_set_num_prefill_tokens(
 }
 
 void litert_lm_engine_settings_set_num_decode_tokens(
-    LiteRtLmEngineSettings* settings, int num_decode_tokens) {
+    LiteRtLmEngineSettings *settings, int num_decode_tokens) {
   if (settings && settings->settings) {
     settings->settings->GetMutableBenchmarkParams().set_num_decode_tokens(
         num_decode_tokens);
@@ -501,9 +503,9 @@ void litert_lm_engine_settings_set_num_decode_tokens(
 }
 
 void litert_lm_engine_settings_set_enable_speculative_decoding(
-    LiteRtLmEngineSettings* settings, bool enable_speculative_decoding) {
+    LiteRtLmEngineSettings *settings, bool enable_speculative_decoding) {
   if (settings && settings->settings) {
-    auto& main_settings = settings->settings->GetMutableMainExecutorSettings();
+    auto &main_settings = settings->settings->GetMutableMainExecutorSettings();
     auto advanced_settings = main_settings.GetAdvancedSettings().value_or(
         litert::lm::AdvancedSettings());
     advanced_settings.enable_speculative_decoding = enable_speculative_decoding;
@@ -512,7 +514,7 @@ void litert_lm_engine_settings_set_enable_speculative_decoding(
 }
 
 void litert_lm_engine_settings_set_activation_data_type(
-    LiteRtLmEngineSettings* settings, int activation_data_type_int) {
+    LiteRtLmEngineSettings *settings, int activation_data_type_int) {
   if (settings && settings->settings) {
     settings->settings->GetMutableMainExecutorSettings().SetActivationDataType(
         static_cast<litert::lm::ActivationDataType>(activation_data_type_int));
@@ -520,9 +522,9 @@ void litert_lm_engine_settings_set_activation_data_type(
 }
 
 void litert_lm_engine_settings_set_prefill_chunk_size(
-    LiteRtLmEngineSettings* settings, int prefill_chunk_size) {
+    LiteRtLmEngineSettings *settings, int prefill_chunk_size) {
   if (settings && settings->settings) {
-    auto& main_settings = settings->settings->GetMutableMainExecutorSettings();
+    auto &main_settings = settings->settings->GetMutableMainExecutorSettings();
     auto config = main_settings.MutableBackendConfig<litert::lm::CpuConfig>();
     if (!config.ok()) {
       ABSL_LOG(WARNING) << "Failed to get CpuConfig to set prefill chunk size: "
@@ -534,8 +536,8 @@ void litert_lm_engine_settings_set_prefill_chunk_size(
   }
 }
 
-LiteRtLmEngine* litert_lm_engine_create(
-    const LiteRtLmEngineSettings* settings) {
+LiteRtLmEngine *
+litert_lm_engine_create(const LiteRtLmEngineSettings *settings) {
   if (!settings || !settings->settings) {
     return nullptr;
   }
@@ -548,15 +550,27 @@ LiteRtLmEngine* litert_lm_engine_create(
     return nullptr;
   }
 
-  auto* c_engine = new LiteRtLmEngine;
+  auto *c_engine = new LiteRtLmEngine;
   c_engine->engine = *std::move(engine);
   return c_engine;
 }
 
-void litert_lm_engine_delete(LiteRtLmEngine* engine) { delete engine; }
+void litert_lm_engine_delete(LiteRtLmEngine *engine) { delete engine; }
 
-LiteRtLmSession* litert_lm_engine_create_session(
-    LiteRtLmEngine* engine, LiteRtLmSessionConfig* config) {
+bool litert_lm_engine_get_mem_breakdown(const LiteRtLmEngine *engine,
+                                        int64_t *weights_bytes,
+                                        int64_t *kv_cache_bytes,
+                                        int64_t *resident_total_bytes) {
+  if (!engine || !engine->engine) {
+    return false;
+  }
+  return litert::lm::GetModelMemBreakdown(weights_bytes, kv_cache_bytes,
+                                          resident_total_bytes);
+}
+
+LiteRtLmSession *
+litert_lm_engine_create_session(LiteRtLmEngine *engine,
+                                LiteRtLmSessionConfig *config) {
   if (!engine || !engine->engine) {
     return nullptr;
   }
@@ -582,22 +596,23 @@ LiteRtLmSession* litert_lm_engine_create_session(
     return nullptr;
   }
 
-  auto* c_session = new LiteRtLmSession;
+  auto *c_session = new LiteRtLmSession;
   c_session->session = *std::move(session);
   return c_session;
 }
 
-void litert_lm_session_delete(LiteRtLmSession* session) { delete session; }
+void litert_lm_session_delete(LiteRtLmSession *session) { delete session; }
 
-void litert_lm_session_cancel_process(LiteRtLmSession* session) {
+void litert_lm_session_cancel_process(LiteRtLmSession *session) {
   if (session && session->session) {
     session->session->CancelProcess();
   }
 }
 
-LiteRtLmResponses* litert_lm_session_run_text_scoring(
-    LiteRtLmSession* session, const char** target_text, size_t num_targets,
-    bool store_token_lengths) {
+LiteRtLmResponses *
+litert_lm_session_run_text_scoring(LiteRtLmSession *session,
+                                   const char **target_text, size_t num_targets,
+                                   bool store_token_lengths) {
   if (!session || !session->session || !target_text || num_targets <= 0) {
     return nullptr;
   }
@@ -612,9 +627,9 @@ LiteRtLmResponses* litert_lm_session_run_text_scoring(
     ABSL_LOG(ERROR) << "Failed to run text scoring: " << responses.status();
     return nullptr;
   }
-  auto* c_responses = new LiteRtLmResponses{std::move(*responses)};
+  auto *c_responses = new LiteRtLmResponses{std::move(*responses)};
   if (c_responses->responses.GetTexts().empty()) {
-    auto& mutable_texts = c_responses->responses.GetMutableTexts();
+    auto &mutable_texts = c_responses->responses.GetMutableTexts();
     mutable_texts.reserve(num_targets);
     for (size_t i = 0; i < num_targets; ++i) {
       mutable_texts.emplace_back(target_text[i]);
@@ -623,8 +638,8 @@ LiteRtLmResponses* litert_lm_session_run_text_scoring(
   return c_responses;
 }
 
-int litert_lm_session_run_prefill(LiteRtLmSession* session,
-                                  const LiteRtLmInputData* inputs,
+int litert_lm_session_run_prefill(LiteRtLmSession *session,
+                                  const LiteRtLmInputData *inputs,
                                   size_t num_inputs) {
   if (!session || !session->session || !inputs || num_inputs <= 0) {
     return -1;
@@ -638,7 +653,7 @@ int litert_lm_session_run_prefill(LiteRtLmSession* session,
   return 0;
 }
 
-LiteRtLmResponses* litert_lm_session_run_decode(LiteRtLmSession* session) {
+LiteRtLmResponses *litert_lm_session_run_decode(LiteRtLmSession *session) {
   if (!session || !session->session) {
     return nullptr;
   }
@@ -650,9 +665,9 @@ LiteRtLmResponses* litert_lm_session_run_decode(LiteRtLmSession* session) {
   return new LiteRtLmResponses{std::move(*responses)};
 }
 
-int litert_lm_session_run_decode_async(LiteRtLmSession* session,
+int litert_lm_session_run_decode_async(LiteRtLmSession *session,
                                        LiteRtLmStreamCallback callback,
-                                       void* callback_data) {
+                                       void *callback_data) {
   if (!session || !session->session) {
     return -1;
   }
@@ -665,9 +680,10 @@ int litert_lm_session_run_decode_async(LiteRtLmSession* session,
   return 0;
 }
 
-LiteRtLmResponses* litert_lm_session_generate_content(
-    LiteRtLmSession* session, const LiteRtLmInputData* inputs,
-    size_t num_inputs) {
+LiteRtLmResponses *
+litert_lm_session_generate_content(LiteRtLmSession *session,
+                                   const LiteRtLmInputData *inputs,
+                                   size_t num_inputs) {
   if (!session || !session->session) {
     return nullptr;
   }
@@ -678,15 +694,15 @@ LiteRtLmResponses* litert_lm_session_generate_content(
     return nullptr;
   }
 
-  auto* c_responses = new LiteRtLmResponses{std::move(*responses)};
+  auto *c_responses = new LiteRtLmResponses{std::move(*responses)};
   return c_responses;
 }
 
-int litert_lm_session_generate_content_stream(LiteRtLmSession* session,
-                                              const LiteRtLmInputData* inputs,
+int litert_lm_session_generate_content_stream(LiteRtLmSession *session,
+                                              const LiteRtLmInputData *inputs,
                                               size_t num_inputs,
                                               LiteRtLmStreamCallback callback,
-                                              void* callback_data) {
+                                              void *callback_data) {
   if (!session || !session->session) {
     return -1;
   }
@@ -700,18 +716,18 @@ int litert_lm_session_generate_content_stream(LiteRtLmSession* session,
     // No need to delete callbacks, unique_ptr handles it if not moved.
     return static_cast<int>(status.code());
   }
-  return 0;  // The call is non-blocking and returns immediately.
+  return 0; // The call is non-blocking and returns immediately.
 }
 
-void litert_lm_responses_delete(LiteRtLmResponses* responses) {
+void litert_lm_responses_delete(LiteRtLmResponses *responses) {
   delete responses;
 }
 
-int litert_lm_responses_get_num_candidates(const LiteRtLmResponses* responses) {
+int litert_lm_responses_get_num_candidates(const LiteRtLmResponses *responses) {
   if (!responses) {
     return 0;
   }
-  const auto& r = responses->responses;
+  const auto &r = responses->responses;
   size_t num_candidates = r.GetTexts().size();
   if (num_candidates == 0) {
     num_candidates = r.GetScores().size();
@@ -722,8 +738,9 @@ int litert_lm_responses_get_num_candidates(const LiteRtLmResponses* responses) {
   return static_cast<int>(num_candidates);
 }
 
-const char* litert_lm_responses_get_response_text_at(
-    const LiteRtLmResponses* responses, int index) {
+const char *
+litert_lm_responses_get_response_text_at(const LiteRtLmResponses *responses,
+                                         int index) {
   if (!responses || index < 0 ||
       index >= responses->responses.GetTexts().size()) {
     return nullptr;
@@ -733,7 +750,7 @@ const char* litert_lm_responses_get_response_text_at(
   return responses->responses.GetTexts()[index].data();
 }
 
-bool litert_lm_responses_has_score_at(const LiteRtLmResponses* responses,
+bool litert_lm_responses_has_score_at(const LiteRtLmResponses *responses,
                                       int index) {
   if (!responses || index < 0 ||
       index >= responses->responses.GetScores().size()) {
@@ -742,7 +759,7 @@ bool litert_lm_responses_has_score_at(const LiteRtLmResponses* responses,
   return true;
 }
 
-float litert_lm_responses_get_score_at(const LiteRtLmResponses* responses,
+float litert_lm_responses_get_score_at(const LiteRtLmResponses *responses,
                                        int index) {
   if (!litert_lm_responses_has_score_at(responses, index)) {
     return 0.0f;
@@ -750,7 +767,7 @@ float litert_lm_responses_get_score_at(const LiteRtLmResponses* responses,
   return responses->responses.GetScores()[index];
 }
 
-bool litert_lm_responses_has_token_length_at(const LiteRtLmResponses* responses,
+bool litert_lm_responses_has_token_length_at(const LiteRtLmResponses *responses,
                                              int index) {
   if (!responses || !responses->responses.GetTokenLengths().has_value() ||
       index < 0 || index >= responses->responses.GetTokenLengths()->size()) {
@@ -759,7 +776,7 @@ bool litert_lm_responses_has_token_length_at(const LiteRtLmResponses* responses,
   return true;
 }
 
-int litert_lm_responses_get_token_length_at(const LiteRtLmResponses* responses,
+int litert_lm_responses_get_token_length_at(const LiteRtLmResponses *responses,
                                             int index) {
   if (!litert_lm_responses_has_token_length_at(responses, index)) {
     return 0;
@@ -767,7 +784,7 @@ int litert_lm_responses_get_token_length_at(const LiteRtLmResponses* responses,
   return (*responses->responses.GetTokenLengths())[index];
 }
 
-bool litert_lm_responses_has_token_scores_at(const LiteRtLmResponses* responses,
+bool litert_lm_responses_has_token_scores_at(const LiteRtLmResponses *responses,
                                              int index) {
   if (!responses || !responses->responses.GetTokenScores().has_value() ||
       index < 0 || index >= responses->responses.GetTokenScores()->size()) {
@@ -777,23 +794,24 @@ bool litert_lm_responses_has_token_scores_at(const LiteRtLmResponses* responses,
 }
 
 int litert_lm_responses_get_num_token_scores_at(
-    const LiteRtLmResponses* responses, int index) {
+    const LiteRtLmResponses *responses, int index) {
   if (!litert_lm_responses_has_token_scores_at(responses, index)) {
     return 0;
   }
   return (*responses->responses.GetTokenScores())[index].size();
 }
 
-const float* litert_lm_responses_get_token_scores_at(
-    const LiteRtLmResponses* responses, int index) {
+const float *
+litert_lm_responses_get_token_scores_at(const LiteRtLmResponses *responses,
+                                        int index) {
   if (!litert_lm_responses_has_token_scores_at(responses, index)) {
     return nullptr;
   }
   return (*responses->responses.GetTokenScores())[index].data();
 }
 
-LiteRtLmBenchmarkInfo* litert_lm_session_get_benchmark_info(
-    LiteRtLmSession* session) {
+LiteRtLmBenchmarkInfo *
+litert_lm_session_get_benchmark_info(LiteRtLmSession *session) {
   if (!session || !session->session) {
     return nullptr;
   }
@@ -806,12 +824,12 @@ LiteRtLmBenchmarkInfo* litert_lm_session_get_benchmark_info(
   return new LiteRtLmBenchmarkInfo{std::move(*benchmark_info)};
 }
 
-void litert_lm_benchmark_info_delete(LiteRtLmBenchmarkInfo* benchmark_info) {
+void litert_lm_benchmark_info_delete(LiteRtLmBenchmarkInfo *benchmark_info) {
   delete benchmark_info;
 }
 
 double litert_lm_benchmark_info_get_time_to_first_token(
-    const LiteRtLmBenchmarkInfo* benchmark_info) {
+    const LiteRtLmBenchmarkInfo *benchmark_info) {
   if (!benchmark_info) {
     return 0.0;
   }
@@ -819,19 +837,19 @@ double litert_lm_benchmark_info_get_time_to_first_token(
 }
 
 double litert_lm_benchmark_info_get_total_init_time_in_second(
-    const LiteRtLmBenchmarkInfo* benchmark_info) {
+    const LiteRtLmBenchmarkInfo *benchmark_info) {
   if (!benchmark_info) {
     return 0.0;
   }
   double total_init_time_ms = 0.0;
-  for (const auto& phase : benchmark_info->benchmark_info.GetInitPhases()) {
+  for (const auto &phase : benchmark_info->benchmark_info.GetInitPhases()) {
     total_init_time_ms += absl::ToDoubleMilliseconds(phase.second);
   }
   return total_init_time_ms / 1000.0;
 }
 
 int litert_lm_benchmark_info_get_num_prefill_turns(
-    const LiteRtLmBenchmarkInfo* benchmark_info) {
+    const LiteRtLmBenchmarkInfo *benchmark_info) {
   if (!benchmark_info) {
     return 0;
   }
@@ -839,7 +857,7 @@ int litert_lm_benchmark_info_get_num_prefill_turns(
 }
 
 int litert_lm_benchmark_info_get_num_decode_turns(
-    const LiteRtLmBenchmarkInfo* benchmark_info) {
+    const LiteRtLmBenchmarkInfo *benchmark_info) {
   if (!benchmark_info) {
     return 0;
   }
@@ -847,7 +865,7 @@ int litert_lm_benchmark_info_get_num_decode_turns(
 }
 
 int litert_lm_benchmark_info_get_prefill_token_count_at(
-    const LiteRtLmBenchmarkInfo* benchmark_info, int index) {
+    const LiteRtLmBenchmarkInfo *benchmark_info, int index) {
   if (!benchmark_info) {
     return 0;
   }
@@ -859,7 +877,7 @@ int litert_lm_benchmark_info_get_prefill_token_count_at(
 }
 
 int litert_lm_benchmark_info_get_decode_token_count_at(
-    const LiteRtLmBenchmarkInfo* benchmark_info, int index) {
+    const LiteRtLmBenchmarkInfo *benchmark_info, int index) {
   if (!benchmark_info) {
     return 0;
   }
@@ -871,7 +889,7 @@ int litert_lm_benchmark_info_get_decode_token_count_at(
 }
 
 double litert_lm_benchmark_info_get_prefill_tokens_per_sec_at(
-    const LiteRtLmBenchmarkInfo* benchmark_info, int index) {
+    const LiteRtLmBenchmarkInfo *benchmark_info, int index) {
   if (!benchmark_info) {
     return 0.0;
   }
@@ -879,15 +897,16 @@ double litert_lm_benchmark_info_get_prefill_tokens_per_sec_at(
 }
 
 double litert_lm_benchmark_info_get_decode_tokens_per_sec_at(
-    const LiteRtLmBenchmarkInfo* benchmark_info, int index) {
+    const LiteRtLmBenchmarkInfo *benchmark_info, int index) {
   if (!benchmark_info) {
     return 0.0;
   }
   return benchmark_info->benchmark_info.GetDecodeTokensPerSec(index);
 }
 
-LiteRtLmConversation* litert_lm_conversation_create(
-    LiteRtLmEngine* engine, LiteRtLmConversationConfig* c_config) {
+LiteRtLmConversation *
+litert_lm_conversation_create(LiteRtLmEngine *engine,
+                              LiteRtLmConversationConfig *c_config) {
   if (!engine || !engine->engine) {
     return nullptr;
   }
@@ -994,17 +1013,17 @@ LiteRtLmConversation* litert_lm_conversation_create(
                     << conversation.status();
     return nullptr;
   }
-  auto* c_conversation = new LiteRtLmConversation;
+  auto *c_conversation = new LiteRtLmConversation;
   c_conversation->conversation = *std::move(conversation);
   return c_conversation;
 }
 
-void litert_lm_conversation_delete(LiteRtLmConversation* conversation) {
+void litert_lm_conversation_delete(LiteRtLmConversation *conversation) {
   delete conversation;
 }
 
-LiteRtLmConversation* litert_lm_conversation_clone(
-    LiteRtLmConversation* conversation) {
+LiteRtLmConversation *
+litert_lm_conversation_clone(LiteRtLmConversation *conversation) {
   if (!conversation || !conversation->conversation) {
     return nullptr;
   }
@@ -1018,10 +1037,10 @@ LiteRtLmConversation* litert_lm_conversation_clone(
   return c_conversation.release();
 }
 
-LiteRtLmJsonResponse* litert_lm_conversation_send_message(
-    LiteRtLmConversation* conversation, const char* message_json,
-    const char* extra_context,
-    const LiteRtLmConversationOptionalArgs* optional_args) {
+LiteRtLmJsonResponse *litert_lm_conversation_send_message(
+    LiteRtLmConversation *conversation, const char *message_json,
+    const char *extra_context,
+    const LiteRtLmConversationOptionalArgs *optional_args) {
   if (!conversation || !conversation->conversation) {
     return nullptr;
   }
@@ -1044,17 +1063,17 @@ LiteRtLmJsonResponse* litert_lm_conversation_send_message(
     ABSL_LOG(ERROR) << "Failed to send message: " << response.status();
     return nullptr;
   }
-  auto* c_response = new LiteRtLmJsonResponse;
+  auto *c_response = new LiteRtLmJsonResponse;
   c_response->json_string = response->dump();
   return c_response;
 }
 
-void litert_lm_json_response_delete(LiteRtLmJsonResponse* response) {
+void litert_lm_json_response_delete(LiteRtLmJsonResponse *response) {
   delete response;
 }
 
-const char* litert_lm_json_response_get_string(
-    const LiteRtLmJsonResponse* response) {
+const char *
+litert_lm_json_response_get_string(const LiteRtLmJsonResponse *response) {
   if (!response) {
     return nullptr;
   }
@@ -1062,10 +1081,10 @@ const char* litert_lm_json_response_get_string(
 }
 
 int litert_lm_conversation_send_message_stream(
-    LiteRtLmConversation* conversation, const char* message_json,
-    const char* extra_context,
-    const LiteRtLmConversationOptionalArgs* optional_args,
-    LiteRtLmStreamCallback callback, void* callback_data) {
+    LiteRtLmConversation *conversation, const char *message_json,
+    const char *extra_context,
+    const LiteRtLmConversationOptionalArgs *optional_args,
+    LiteRtLmStreamCallback callback, void *callback_data) {
   if (!conversation || !conversation->conversation) {
     return -1;
   }
@@ -1093,8 +1112,8 @@ int litert_lm_conversation_send_message_stream(
   return 0;
 }
 
-const char* litert_lm_conversation_render_message_to_string(
-    LiteRtLmConversation* conversation, const char* message_json) {
+const char *litert_lm_conversation_render_message_to_string(
+    LiteRtLmConversation *conversation, const char *message_json) {
   if (!conversation || !conversation->conversation || !message_json) {
     return nullptr;
   }
@@ -1116,15 +1135,15 @@ const char* litert_lm_conversation_render_message_to_string(
   return conversation->last_rendered_message.c_str();
 }
 
-void litert_lm_conversation_cancel_process(LiteRtLmConversation* conversation) {
+void litert_lm_conversation_cancel_process(LiteRtLmConversation *conversation) {
   if (!conversation || !conversation->conversation) {
     return;
   }
   conversation->conversation->CancelProcess();
 }
 
-LiteRtLmBenchmarkInfo* litert_lm_conversation_get_benchmark_info(
-    LiteRtLmConversation* conversation) {
+LiteRtLmBenchmarkInfo *
+litert_lm_conversation_get_benchmark_info(LiteRtLmConversation *conversation) {
   if (!conversation || !conversation->conversation) {
     return nullptr;
   }
@@ -1137,7 +1156,7 @@ LiteRtLmBenchmarkInfo* litert_lm_conversation_get_benchmark_info(
   return new LiteRtLmBenchmarkInfo{std::move(*benchmark_info)};
 }
 
-int litert_lm_conversation_get_token_count(LiteRtLmConversation* conversation) {
+int litert_lm_conversation_get_token_count(LiteRtLmConversation *conversation) {
   if (!conversation || !conversation->conversation) {
     return -1;
   }
@@ -1149,14 +1168,14 @@ int litert_lm_conversation_get_token_count(LiteRtLmConversation* conversation) {
   return *token_count;
 }
 
-LiteRtLmTokenizeResult* litert_lm_engine_tokenize(LiteRtLmEngine* engine,
-                                                  const char* text) {
+LiteRtLmTokenizeResult *litert_lm_engine_tokenize(LiteRtLmEngine *engine,
+                                                  const char *text) {
   if (!engine || !engine->engine || !text) {
     return nullptr;
   }
-  const auto& tokenizer = engine->engine->GetTokenizer();
+  const auto &tokenizer = engine->engine->GetTokenizer();
   auto token_ids =
-      const_cast<litert::lm::Tokenizer&>(tokenizer).TextToTokenIds(text);
+      const_cast<litert::lm::Tokenizer &>(tokenizer).TextToTokenIds(text);
   if (!token_ids.ok()) {
     ABSL_LOG(ERROR) << "Failed to tokenize: " << token_ids.status();
     return nullptr;
@@ -1164,36 +1183,36 @@ LiteRtLmTokenizeResult* litert_lm_engine_tokenize(LiteRtLmEngine* engine,
   return new LiteRtLmTokenizeResult{std::move(*token_ids)};
 }
 
-void litert_lm_tokenize_result_delete(LiteRtLmTokenizeResult* result) {
+void litert_lm_tokenize_result_delete(LiteRtLmTokenizeResult *result) {
   delete result;
 }
 
-const int* litert_lm_tokenize_result_get_tokens(
-    const LiteRtLmTokenizeResult* result) {
+const int *
+litert_lm_tokenize_result_get_tokens(const LiteRtLmTokenizeResult *result) {
   if (!result) {
     return nullptr;
   }
   return result->tokens.data();
 }
 
-size_t litert_lm_tokenize_result_get_num_tokens(
-    const LiteRtLmTokenizeResult* result) {
+size_t
+litert_lm_tokenize_result_get_num_tokens(const LiteRtLmTokenizeResult *result) {
   if (!result) {
     return 0;
   }
   return result->tokens.size();
 }
 
-LiteRtLmDetokenizeResult* litert_lm_engine_detokenize(LiteRtLmEngine* engine,
-                                                      const int* tokens,
+LiteRtLmDetokenizeResult *litert_lm_engine_detokenize(LiteRtLmEngine *engine,
+                                                      const int *tokens,
                                                       size_t num_tokens) {
   if (!engine || !engine->engine || !tokens) {
     return nullptr;
   }
-  const auto& tokenizer = engine->engine->GetTokenizer();
+  const auto &tokenizer = engine->engine->GetTokenizer();
   std::vector<int> token_ids(tokens, tokens + num_tokens);
   auto text =
-      const_cast<litert::lm::Tokenizer&>(tokenizer).TokenIdsToText(token_ids);
+      const_cast<litert::lm::Tokenizer &>(tokenizer).TokenIdsToText(token_ids);
   if (!text.ok()) {
     ABSL_LOG(ERROR) << "Failed to detokenize: " << text.status();
     return nullptr;
@@ -1201,41 +1220,41 @@ LiteRtLmDetokenizeResult* litert_lm_engine_detokenize(LiteRtLmEngine* engine,
   return new LiteRtLmDetokenizeResult{std::move(*text)};
 }
 
-void litert_lm_detokenize_result_delete(LiteRtLmDetokenizeResult* result) {
+void litert_lm_detokenize_result_delete(LiteRtLmDetokenizeResult *result) {
   delete result;
 }
 
-const char* litert_lm_detokenize_result_get_string(
-    const LiteRtLmDetokenizeResult* result) {
+const char *
+litert_lm_detokenize_result_get_string(const LiteRtLmDetokenizeResult *result) {
   if (!result) {
     return nullptr;
   }
   return result->text.c_str();
 }
 
-void litert_lm_token_union_delete(LiteRtLmTokenUnion* token_union) {
+void litert_lm_token_union_delete(LiteRtLmTokenUnion *token_union) {
   delete token_union;
 }
 
-LiteRtLmTokenUnionType litert_lm_token_union_get_type(
-    const LiteRtLmTokenUnion* token_union) {
+LiteRtLmTokenUnionType
+litert_lm_token_union_get_type(const LiteRtLmTokenUnion *token_union) {
   if (token_union && token_union->token_union.has_token_str()) {
     return kLiteRtLmTokenUnionTypeString;
   }
   return kLiteRtLmTokenUnionTypeIds;
 }
 
-const char* litert_lm_token_union_get_string(
-    const LiteRtLmTokenUnion* token_union) {
+const char *
+litert_lm_token_union_get_string(const LiteRtLmTokenUnion *token_union) {
   if (token_union && token_union->token_union.has_token_str()) {
     return token_union->token_union.token_str().c_str();
   }
   return nullptr;
 }
 
-int litert_lm_token_union_get_ids(const LiteRtLmTokenUnion* token_union,
-                                  const int** out_tokens,
-                                  size_t* out_num_tokens) {
+int litert_lm_token_union_get_ids(const LiteRtLmTokenUnion *token_union,
+                                  const int **out_tokens,
+                                  size_t *out_num_tokens) {
   if (!token_union || !token_union->token_union.has_token_ids() ||
       !out_tokens || !out_num_tokens) {
     return -1;
@@ -1245,51 +1264,52 @@ int litert_lm_token_union_get_ids(const LiteRtLmTokenUnion* token_union,
   return 0;
 }
 
-void litert_lm_token_unions_delete(LiteRtLmTokenUnions* tokens) {
+void litert_lm_token_unions_delete(LiteRtLmTokenUnions *tokens) {
   delete tokens;
 }
 
-size_t litert_lm_token_unions_get_num_tokens(
-    const LiteRtLmTokenUnions* tokens) {
+size_t
+litert_lm_token_unions_get_num_tokens(const LiteRtLmTokenUnions *tokens) {
   if (!tokens) {
     return 0;
   }
   return tokens->tokens.size();
 }
 
-LiteRtLmTokenUnion* litert_lm_token_unions_get_token_at(
-    const LiteRtLmTokenUnions* tokens, size_t index) {
+LiteRtLmTokenUnion *
+litert_lm_token_unions_get_token_at(const LiteRtLmTokenUnions *tokens,
+                                    size_t index) {
   if (!tokens || index >= tokens->tokens.size()) {
     return nullptr;
   }
-  auto* result = new LiteRtLmTokenUnion();
+  auto *result = new LiteRtLmTokenUnion();
   result->token_union = tokens->tokens[index];
   return result;
 }
 
-LiteRtLmTokenUnion* litert_lm_engine_get_start_token(LiteRtLmEngine* engine) {
+LiteRtLmTokenUnion *litert_lm_engine_get_start_token(LiteRtLmEngine *engine) {
   if (!engine || !engine->engine) {
     return nullptr;
   }
-  const auto& metadata = engine->engine->GetEngineSettings().GetLlmMetadata();
+  const auto &metadata = engine->engine->GetEngineSettings().GetLlmMetadata();
   if (!metadata.has_value() || !metadata->has_start_token()) {
     return nullptr;
   }
   return new LiteRtLmTokenUnion{metadata->start_token()};
 }
 
-LiteRtLmTokenUnions* litert_lm_engine_get_stop_tokens(LiteRtLmEngine* engine) {
+LiteRtLmTokenUnions *litert_lm_engine_get_stop_tokens(LiteRtLmEngine *engine) {
   if (!engine || !engine->engine) {
     return nullptr;
   }
-  const auto& metadata = engine->engine->GetEngineSettings().GetLlmMetadata();
+  const auto &metadata = engine->engine->GetEngineSettings().GetLlmMetadata();
   if (!metadata.has_value() || metadata->stop_tokens_size() == 0) {
     return nullptr;
   }
-  auto* c_tokens = new LiteRtLmTokenUnions;
+  auto *c_tokens = new LiteRtLmTokenUnions;
   c_tokens->tokens.assign(metadata->stop_tokens().begin(),
                           metadata->stop_tokens().end());
   return c_tokens;
 }
 
-}  // extern "C"
+} // extern "C"

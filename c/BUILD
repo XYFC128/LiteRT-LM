@@ -56,6 +56,7 @@ ENGINE_COMMON_DEPS = [
     "//runtime/proto:llm_metadata_cc_proto",
     "//runtime/proto:sampler_params_cc_proto",
     "//runtime/proto:token_cc_proto",
+    "//runtime/util:gpu_mem_trace",
     "//runtime/util:logging",
 ]
 

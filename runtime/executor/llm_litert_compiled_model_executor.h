@@ -23,16 +23,16 @@
 #include <utility>
 #include <vector>
 
-#include "absl/base/nullability.h"  // from @com_google_absl
-#include "absl/container/flat_hash_map.h"  // from @com_google_absl
-#include "absl/status/status.h"  // from @com_google_absl
-#include "absl/status/statusor.h"  // from @com_google_absl
-#include "absl/strings/string_view.h"  // from @com_google_absl
-#include "absl/types/span.h"  // from @com_google_absl
-#include "litert/cc/litert_compiled_model.h"  // from @litert
-#include "litert/cc/litert_environment.h"  // from @litert
-#include "litert/cc/litert_model.h"  // from @litert
-#include "litert/cc/litert_options.h"  // from @litert
+#include "absl/base/nullability.h"           // from @com_google_absl
+#include "absl/container/flat_hash_map.h"    // from @com_google_absl
+#include "absl/status/status.h"              // from @com_google_absl
+#include "absl/status/statusor.h"            // from @com_google_absl
+#include "absl/strings/string_view.h"        // from @com_google_absl
+#include "absl/types/span.h"                 // from @com_google_absl
+#include "litert/cc/litert_compiled_model.h" // from @litert
+#include "litert/cc/litert_environment.h"    // from @litert
+#include "litert/cc/litert_model.h"          // from @litert
+#include "litert/cc/litert_options.h"        // from @litert
 #include "litert/cc/litert_tensor_buffer.h"  // from @litert
 #include "runtime/components/embedding_lookup/embedding_lookup_manager.h"
 #include "runtime/components/model_resources.h"
@@ -53,13 +53,13 @@ namespace litert::lm {
 // since the Create() function is not implemented.
 // TODO: b/361667248 - Add test for LlmTfLiteGpuExecutor.
 class LlmLiteRtCompiledModelExecutorBase : public LlmExecutor {
- public:
+public:
   using LlmExecutor::Prefill;
 
   // Input APIs:
   // Basic API to trigger the "prefill" or "prefix" process.
   // Input is token ids with shape `[batch, sequence_length]`
-  absl::Status Prefill(const ExecutorInputs& inputs) override {
+  absl::Status Prefill(const ExecutorInputs &inputs) override {
     ExecutorPrefillParams params;
     return Prefill(inputs, params);
   };
@@ -69,32 +69,33 @@ class LlmLiteRtCompiledModelExecutorBase : public LlmExecutor {
   absl::StatusOr<std::vector<std::vector<int>>> Decode() override;
 
   // Advanced API to allow customized query parameters.
-  absl::StatusOr<std::vector<std::vector<int>>> Decode(
-      const ExecutorDecodeParams& decode_params) override;
+  absl::StatusOr<std::vector<std::vector<int>>>
+  Decode(const ExecutorDecodeParams &decode_params) override;
 
   // Basic API to trigger the "decode" process but without sampling.
   // Input is token ids with shape `[batch, sequence_length]`
   // Output is logits with shape `[batch, sequence_length, vocab_size]`
   // TODO: b/355310550 - Shall we change the function naming here to not
   // overload Decode?
-  absl::Status Decode(const ExecutorInputs& inputs,
-                      TensorBuffer& output_logits) override;
+  absl::Status Decode(const ExecutorInputs &inputs,
+                      TensorBuffer &output_logits) override;
 
-  absl::StatusOr<TensorBuffer> DecodeLogits(
-      const ExecutorInputs& inputs) override;
+  absl::StatusOr<TensorBuffer>
+  DecodeLogits(const ExecutorInputs &inputs) override;
 
-  absl::StatusOr<TensorBuffer> DecodeLogits(
-      const ExecutorInputs& inputs, const ExecutorDecodeParams& decode_params);
+  absl::StatusOr<TensorBuffer>
+  DecodeLogits(const ExecutorInputs &inputs,
+               const ExecutorDecodeParams &decode_params);
 
   // State/context management APIs:
-  absl::StatusOr<std::unique_ptr<LlmContext>> CreateNewContext(
-      std::optional<uint32_t> lora_id,
-      RuntimeConfig runtime_config) const override;
+  absl::StatusOr<std::unique_ptr<LlmContext>>
+  CreateNewContext(std::optional<uint32_t> lora_id,
+                   RuntimeConfig runtime_config) const override;
 
   absl::StatusOr<std::unique_ptr<LlmContext>> CloneContext() const override;
 
-  absl::Status RestoreContext(
-      std::unique_ptr<LlmContext> context_data) override;
+  absl::Status
+  RestoreContext(std::unique_ptr<LlmContext> context_data) override;
 
   absl::string_view ExecutorBackendName() const override {
     return "LiteRT Compiled Model";
@@ -106,8 +107,8 @@ class LlmLiteRtCompiledModelExecutorBase : public LlmExecutor {
   }
 
   // Update executor settings.
-  absl::Status UpdateExecutorSettings(
-      const LlmExecutorSettings& executor_settings) override;
+  absl::Status
+  UpdateExecutorSettings(const LlmExecutorSettings &executor_settings) override;
 
   // Gets the current step of the executor.
   // Public API, the return value is the current step that user expects (e.g.
@@ -124,8 +125,8 @@ class LlmLiteRtCompiledModelExecutorBase : public LlmExecutor {
   }
 
   // Updates the runtime configuration.
-  absl::Status UpdateRuntimeConfig(
-      const RuntimeConfig& runtime_config) override {
+  absl::Status
+  UpdateRuntimeConfig(const RuntimeConfig &runtime_config) override {
     llm_context_->runtime_config() = runtime_config;
     return absl::OkStatus();
   }
@@ -136,7 +137,7 @@ class LlmLiteRtCompiledModelExecutorBase : public LlmExecutor {
   }
 
   // Updates the runtime state.
-  absl::Status UpdateRuntimeState(const RuntimeState& runtime_state) override {
+  absl::Status UpdateRuntimeState(const RuntimeState &runtime_state) override {
     llm_context_->runtime_state() = runtime_state;
     return absl::OkStatus();
   }
@@ -144,7 +145,7 @@ class LlmLiteRtCompiledModelExecutorBase : public LlmExecutor {
   // Sets the current step of the executor.
   absl::Status SetCurrentStep(int new_step) override;
 
-  absl::StatusOr<const ProcessedTokens*> GetProcessedTokens() const override {
+  absl::StatusOr<const ProcessedTokens *> GetProcessedTokens() const override {
     return &llm_context_->processed_context().processed_tokens();
   }
 
@@ -162,14 +163,14 @@ class LlmLiteRtCompiledModelExecutorBase : public LlmExecutor {
 
   using LogitsDataType = ActivationDataType;
 
-  const ProcessedTokens& processed_tokens_for_testing() const {
+  const ProcessedTokens &processed_tokens_for_testing() const {
     return llm_context_->processed_context().processed_tokens();
   }
 
- protected:
+protected:
   LlmLiteRtCompiledModelExecutorBase(
-      LlmExecutorSettings executor_settings, Environment& env,
-      const Model* absl_nonnull model,
+      LlmExecutorSettings executor_settings, Environment &env,
+      const Model *absl_nonnull model,
       std::unique_ptr<CompiledModel> compiled_model,
       absl::flat_hash_map<absl::string_view, TensorBuffer> decode_input_buffers,
       absl::flat_hash_map<absl::string_view, TensorBuffer>
@@ -188,10 +189,8 @@ class LlmLiteRtCompiledModelExecutorBase : public LlmExecutor {
       std::unique_ptr<EmbeddingLookupManager> per_layer_embedding_lookup,
       bool use_fp16_precision, LogitsDataType logits_data_type,
       std::unique_ptr<LlmLiteRtMtpDrafter> mtp_drafter)
-      : executor_settings_(std::move(executor_settings)),
-        env_(env),
-        model_(*model),
-        compiled_model_(std::move(compiled_model)),
+      : executor_settings_(std::move(executor_settings)), env_(env),
+        model_(*model), compiled_model_(std::move(compiled_model)),
         decode_input_buffers_(std::move(decode_input_buffers)),
         decode_output_buffers_(std::move(decode_output_buffers)),
         kv_cache_buffers_1_(std::move(input_kv_cache_buffers)),
@@ -216,15 +215,21 @@ class LlmLiteRtCompiledModelExecutorBase : public LlmExecutor {
     llm_context_ = std::make_unique<LlmContext>(std::move(processed_context),
                                                 std::move(runtime_config),
                                                 std::move(runtime_state));
+    RecordKvMemoryFootprint();
   }
 
- protected:
+  // Records the total KV-cache GPU buffer footprint (prefill + decode banks)
+  // into the process-global model memory breakdown, surfaced through the C API
+  // after engine init. Best-effort instrumentation.
+  void RecordKvMemoryFootprint() const;
+
+protected:
   // Attempts to create a compiled model for the MTP drafter.
   // Returns a unique_ptr to the compiled model if the resource is found, or
   // nullptr if the drafter model is optional and missing.
   static absl::StatusOr<std::unique_ptr<CompiledModel>>
-  CreateMtpDrafterCompiledModel(ModelResources& resources, Environment& lrt_env,
-                                Options& compilation_options);
+  CreateMtpDrafterCompiledModel(ModelResources &resources, Environment &lrt_env,
+                                Options &compilation_options);
 
   // Rolls back the processed tokens to the current step.
   absl::Status RollBackProcessedTokens();
@@ -239,51 +244,51 @@ class LlmLiteRtCompiledModelExecutorBase : public LlmExecutor {
   absl::Status SetSamplerInputHandling(bool reset);
 
   // Samples output logits and write to ids_tensor.
-  absl::Status SampleLogits(const TensorBuffer& logits,
-                            TensorBuffer& ids_tensor);
+  absl::Status SampleLogits(const TensorBuffer &logits,
+                            TensorBuffer &ids_tensor);
 
   // Prefill internal implementation, for one prefill call to the Interpreter
   // with a certain length synchronously or asynchronously.
   absl::Status PrefillInternal(
       absl::string_view prefill_signature,
-      absl::flat_hash_map<absl::string_view /*input_name*/, TensorBuffer>&
-          prefill_input_buffers,
+      absl::flat_hash_map<absl::string_view /*input_name*/, TensorBuffer>
+          &prefill_input_buffers,
       absl::Span<const int> ids, bool async);
 
   // Helper function of PrefillInternal to bind input/output tensors for prefill
   // and run prefill signature.
   absl::Status BindTensorsAndRunPrefill(
       absl::string_view prefill_signature,
-      absl::flat_hash_map<absl::string_view /*input_name*/, TensorBuffer>&
-          prefill_input_buffers,
+      absl::flat_hash_map<absl::string_view /*input_name*/, TensorBuffer>
+          &prefill_input_buffers,
       bool async);
 
   // Decode internal implementation. Uses the specified 'token' as the input
   // token and uses the specified 'step' as the current time step.  The
   // logits from the decode step are stored in the 'logits' output buffer of
   // the transformer model when this function returns absl::OkStatus().
-  virtual absl::Status DecodeInternal(
-      const std::vector<std::shared_ptr<TokenData>>& token,
-      TensorBuffer& output_logits);
+  virtual absl::Status
+  DecodeInternal(const std::vector<std::shared_ptr<TokenData>> &token,
+                 TensorBuffer &output_logits);
 
   // Helper function of DecodeInternal to bind input/output tensors for decode
   // and run decode signature.
-  absl::Status BindTensorsAndRunDecode(TensorBuffer* output_logits);
+  absl::Status BindTensorsAndRunDecode(TensorBuffer *output_logits);
   // Static version of BindTensorsAndRunDecode to be used as a callback for
   // sampler.
-  static int BindTensorsAndRunDecodeStatic(void* arg);
+  static int BindTensorsAndRunDecodeStatic(void *arg);
 
   // Creates Prefill input buffers for a given signature.
-  absl::Status CreatePrefillInputBuffers(
-      absl::string_view prefill_signature, int sequence_length,
-      int context_length,
-      absl::flat_hash_map<absl::string_view, TensorBuffer>&
-          prefill_input_buffers);
+  absl::Status
+  CreatePrefillInputBuffers(absl::string_view prefill_signature,
+                            int sequence_length, int context_length,
+                            absl::flat_hash_map<absl::string_view, TensorBuffer>
+                                &prefill_input_buffers);
 
   // Fills the input buffer from the unprocessed token.
   absl::Status FillInputBufferWithToken(
-      const std::vector<std::shared_ptr<TokenData>>& unprocessed_token,
-      TensorBuffer& input_buffer, bool is_per_layer_embedding = false);
+      const std::vector<std::shared_ptr<TokenData>> &unprocessed_token,
+      TensorBuffer &input_buffer, bool is_per_layer_embedding = false);
 
   // Prepares the first prefill step possibly after decode.
   // When output_batch_size_ > 1, It selects only one set of KV cache buffers.
@@ -298,13 +303,13 @@ class LlmLiteRtCompiledModelExecutorBase : public LlmExecutor {
   // Gets the token to decode. If there is id provided in the inputs, it will be
   // returned as the token to decode. Otherwise, the next unprocessed token will
   // be returned.
-  absl::StatusOr<ProcessedTokens::StepAndToken> GetTokenToDecode(
-      const ExecutorInputs& inputs);
+  absl::StatusOr<ProcessedTokens::StepAndToken>
+  GetTokenToDecode(const ExecutorInputs &inputs);
 
   // Mark the pending token as processed if there is one, or adds the token as a
   // processed token.
   absl::Status ConsumePendingOrAddProcessedToken(
-      const std::vector<std::shared_ptr<TokenData>>& token);
+      const std::vector<std::shared_ptr<TokenData>> &token);
 
   // Gets the prefill signature key from the compiled model.
   absl::StatusOr<std::string> GetPrefillSignatureKey() const;
@@ -314,12 +319,12 @@ class LlmLiteRtCompiledModelExecutorBase : public LlmExecutor {
   CloneKVCacheBuffers() const;
 
   absl::Status RestoreKVCacheBuffers(
-      const absl::flat_hash_map<absl::string_view, TensorBuffer>&
-          kv_cache_buffers);
+      const absl::flat_hash_map<absl::string_view, TensorBuffer>
+          &kv_cache_buffers);
 
   LlmExecutorSettings executor_settings_;
-  Environment& env_;
-  const Model& model_;
+  Environment &env_;
+  const Model &model_;
   std::unique_ptr<CompiledModel> compiled_model_;
 
   absl::flat_hash_map<absl::string_view, TensorBuffer> decode_input_buffers_;
@@ -328,9 +333,9 @@ class LlmLiteRtCompiledModelExecutorBase : public LlmExecutor {
   // for both read and write at the same time.
   absl::flat_hash_map<absl::string_view, TensorBuffer> kv_cache_buffers_1_;
   absl::flat_hash_map<absl::string_view, TensorBuffer> kv_cache_buffers_2_;
-  absl::flat_hash_map<absl::string_view, TensorBuffer>* input_kv_cache_buffers_;
-  absl::flat_hash_map<absl::string_view, TensorBuffer>*
-      output_kv_cache_buffers_;
+  absl::flat_hash_map<absl::string_view, TensorBuffer> *input_kv_cache_buffers_;
+  absl::flat_hash_map<absl::string_view, TensorBuffer>
+      *output_kv_cache_buffers_;
   // KV cache (double) buffers used during decode when output_batch_size_ > 1.
   std::optional<absl::flat_hash_map<absl::string_view, TensorBuffer>>
       decode_kv_cache_buffers_1_;
@@ -385,20 +390,20 @@ class LlmLiteRtCompiledModelExecutorBase : public LlmExecutor {
 // This variant is instantiated when the model is statically shaped.
 class LlmLiteRtCompiledModelExecutorStatic
     : public LlmLiteRtCompiledModelExecutorBase {
- public:
+public:
   static absl::StatusOr<std::unique_ptr<LlmLiteRtCompiledModelExecutorStatic>>
-  Create(LlmExecutorSettings executor_settings, Environment& lrt_env,
-         ModelResources& resources);
+  Create(LlmExecutorSettings executor_settings, Environment &lrt_env,
+         ModelResources &resources);
 
   using LlmLiteRtCompiledModelExecutorBase::Prefill;
 
-  absl::Status Prefill(const ExecutorInputs& inputs,
-                       const ExecutorPrefillParams& params) override;
+  absl::Status Prefill(const ExecutorInputs &inputs,
+                       const ExecutorPrefillParams &params) override;
 
- private:
+private:
   LlmLiteRtCompiledModelExecutorStatic(
-      LlmExecutorSettings executor_settings, Environment& env,
-      const Model* absl_nonnull model,
+      LlmExecutorSettings executor_settings, Environment &env,
+      const Model *absl_nonnull model,
       std::unique_ptr<CompiledModel> compiled_model,
       absl::flat_hash_map<absl::string_view, TensorBuffer> decode_input_buffers,
       absl::flat_hash_map<absl::string_view, TensorBuffer>
@@ -447,20 +452,20 @@ class LlmLiteRtCompiledModelExecutorStatic
 // particular, input sequence length and KV cache size are dynamic.
 class LlmLiteRtCompiledModelExecutorDynamic
     : public LlmLiteRtCompiledModelExecutorBase {
- public:
+public:
   static absl::StatusOr<std::unique_ptr<LlmLiteRtCompiledModelExecutorDynamic>>
-  Create(LlmExecutorSettings executor_settings, Environment& lrt_env,
-         ModelResources& resources);
+  Create(LlmExecutorSettings executor_settings, Environment &lrt_env,
+         ModelResources &resources);
 
   using LlmLiteRtCompiledModelExecutorBase::Prefill;
 
-  absl::Status Prefill(const ExecutorInputs& inputs,
-                       const ExecutorPrefillParams& params) override;
+  absl::Status Prefill(const ExecutorInputs &inputs,
+                       const ExecutorPrefillParams &params) override;
 
- private:
+private:
   LlmLiteRtCompiledModelExecutorDynamic(
-      LlmExecutorSettings executor_settings, Environment& env,
-      const Model* absl_nonnull model,
+      LlmExecutorSettings executor_settings, Environment &env,
+      const Model *absl_nonnull model,
       std::unique_ptr<CompiledModel> compiled_model,
       absl::flat_hash_map<absl::string_view, TensorBuffer> decode_input_buffers,
       absl::flat_hash_map<absl::string_view, TensorBuffer>
@@ -495,12 +500,12 @@ class LlmLiteRtCompiledModelExecutorDynamic
         value_cache_input_names_(std::move(value_cache_input_names)) {}
 
   absl::Status PrefillInternal(absl::Span<int> ids,
-                               const ExecutorPrefillParams& params);
+                               const ExecutorPrefillParams &params);
 
   // Extends the base class DecodeInternal to handle KV cache buffers.
-  absl::Status DecodeInternal(
-      const std::vector<std::shared_ptr<TokenData>>& token,
-      TensorBuffer& output_logits) override;
+  absl::Status
+  DecodeInternal(const std::vector<std::shared_ptr<TokenData>> &token,
+                 TensorBuffer &output_logits) override;
 
   int prefill_chunk_size_;
   int key_dynamic_dim_index_;
@@ -510,6 +515,6 @@ class LlmLiteRtCompiledModelExecutorDynamic
   std::vector<std::string> value_cache_input_names_;
 };
 
-}  // namespace litert::lm
+} // namespace litert::lm
 
-#endif  // THIRD_PARTY_ODML_LITERT_LM_RUNTIME_EXECUTOR_LLM_LITERT_COMPILED_MODEL_EXECUTOR_H_
+#endif // THIRD_PARTY_ODML_LITERT_LM_RUNTIME_EXECUTOR_LLM_LITERT_COMPILED_MODEL_EXECUTOR_H_

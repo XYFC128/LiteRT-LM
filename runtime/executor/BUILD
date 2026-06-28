@@ -287,6 +287,7 @@ cc_library(
         "//runtime/components:sampler_factory",
         "//runtime/components/embedding_lookup:embedding_lookup_manager",
         "//runtime/util:convert_tensor_buffer",
+        "//runtime/util:gpu_mem_trace",
         "//runtime/util:litert_status_util",
         "//runtime/util:log_tensor_buffer",
         "//runtime/util:lora_util",

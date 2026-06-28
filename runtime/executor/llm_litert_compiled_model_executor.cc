@@ -27,27 +27,27 @@
 #include <variant>
 #include <vector>
 
-#include "absl/container/flat_hash_map.h"  // from @com_google_absl
-#include "absl/log/absl_log.h"  // from @com_google_absl
-#include "absl/memory/memory.h"  // from @com_google_absl
-#include "absl/status/status.h"  // from @com_google_absl
-#include "absl/status/statusor.h"  // from @com_google_absl
-#include "absl/strings/match.h"  // from @com_google_absl
-#include "absl/strings/str_cat.h"  // from @com_google_absl
-#include "absl/strings/string_view.h"  // from @com_google_absl
-#include "absl/types/span.h"  // from @com_google_absl
-#include "litert/cc/litert_compiled_model.h"  // from @litert
-#include "litert/cc/litert_element_type.h"  // from @litert
-#include "litert/cc/litert_environment.h"  // from @litert
-#include "litert/cc/litert_expected.h"  // from @litert
-#include "litert/cc/litert_layout.h"  // from @litert
-#include "litert/cc/litert_macros.h"  // from @litert
-#include "litert/cc/litert_model.h"  // from @litert
-#include "litert/cc/litert_model_types.h"  // from @litert
-#include "litert/cc/litert_options.h"  // from @litert
+#include "absl/container/flat_hash_map.h"         // from @com_google_absl
+#include "absl/log/absl_log.h"                    // from @com_google_absl
+#include "absl/memory/memory.h"                   // from @com_google_absl
+#include "absl/status/status.h"                   // from @com_google_absl
+#include "absl/status/statusor.h"                 // from @com_google_absl
+#include "absl/strings/match.h"                   // from @com_google_absl
+#include "absl/strings/str_cat.h"                 // from @com_google_absl
+#include "absl/strings/string_view.h"             // from @com_google_absl
+#include "absl/types/span.h"                      // from @com_google_absl
+#include "litert/cc/litert_compiled_model.h"      // from @litert
+#include "litert/cc/litert_element_type.h"        // from @litert
+#include "litert/cc/litert_environment.h"         // from @litert
+#include "litert/cc/litert_expected.h"            // from @litert
+#include "litert/cc/litert_layout.h"              // from @litert
+#include "litert/cc/litert_macros.h"              // from @litert
+#include "litert/cc/litert_model.h"               // from @litert
+#include "litert/cc/litert_model_types.h"         // from @litert
+#include "litert/cc/litert_options.h"             // from @litert
 #include "litert/cc/litert_ranked_tensor_type.h"  // from @litert
-#include "litert/cc/litert_tensor_buffer.h"  // from @litert
-#include "litert/cc/litert_tensor_buffer_types.h"  // from @litert
+#include "litert/cc/litert_tensor_buffer.h"       // from @litert
+#include "litert/cc/litert_tensor_buffer_types.h" // from @litert
 #include "runtime/components/embedding_lookup/embedding_lookup_manager.h"
 #include "runtime/components/model_resources.h"
 #include "runtime/components/sampler_factory.h"
@@ -61,14 +61,30 @@
 #include "runtime/executor/llm_litert_compiled_model_cache_utils.h"
 #include "runtime/executor/llm_litert_mtp_drafter.h"
 #include "runtime/util/convert_tensor_buffer.h"
+#include "runtime/util/gpu_mem_trace.h"
 #include "runtime/util/log_tensor_buffer.h"
 #include "runtime/util/lora_util.h"
-#include "runtime/util/status_macros.h"  // IWYU pragma: keep
+#include "runtime/util/status_macros.h" // IWYU pragma: keep
 #include "runtime/util/tensor_buffer_util.h"
-#include "tflite/types/half.h"  // from @litert
+#include "tflite/types/half.h" // from @litert
 
 namespace litert::lm {
 namespace {
+
+// Sums the packed (GPU-resident) byte size across a set of KV-cache buffers.
+// A buffer whose size cannot be queried is skipped — best-effort tracing.
+int64_t SumPackedBytes(
+    const absl::flat_hash_map<absl::string_view, TensorBuffer> &buffers) {
+  int64_t total = 0;
+  for (const auto &[name, buffer] : buffers) {
+    // PackedSize() returns litert::Expected (explicit operator bool), not
+    // absl::StatusOr — no .ok(); a failed query is simply skipped.
+    if (auto size = buffer.PackedSize()) {
+      total += static_cast<int64_t>(*size);
+    }
+  }
+  return total;
+}
 
 using ::absl::Span;
 
@@ -79,10 +95,10 @@ constexpr absl::string_view kDecodeSignatureRunner = "decode";
 constexpr int kDynamicDimValue = -1;
 
 absl::Status InitializeEmbeddingLookups(
-    litert::Environment& env, ModelResources& resources,
-    std::unique_ptr<EmbeddingLookupManager>& embedding_lookup,
-    std::unique_ptr<EmbeddingLookupManager>& per_layer_embedding_lookup) {
-  absl::flat_hash_map<int, const Model*> end_of_multi_modal_embedding_models;
+    litert::Environment &env, ModelResources &resources,
+    std::unique_ptr<EmbeddingLookupManager> &embedding_lookup,
+    std::unique_ptr<EmbeddingLookupManager> &per_layer_embedding_lookup) {
+  absl::flat_hash_map<int, const Model *> end_of_multi_modal_embedding_models;
   {
     auto end_of_audio_model =
         resources.GetTFLiteModel(ModelType::kTfLiteEndOfAudio);
@@ -121,31 +137,31 @@ absl::Status InitializeEmbeddingLookups(
   return absl::OkStatus();
 }
 
-absl::Status CopyKvCacheBuffers(
-    size_t decode_batch_size, int src_index_to_copy_on_prefill,
-    const absl::flat_hash_map<absl::string_view, TensorBuffer>&
-        src_kv_cache_buffers,
-    const absl::flat_hash_map<absl::string_view, TensorBuffer>&
-        dst_kv_cache_buffers) {
-  for (const auto& [name, src_buffer] : src_kv_cache_buffers) {
+absl::Status
+CopyKvCacheBuffers(size_t decode_batch_size, int src_index_to_copy_on_prefill,
+                   const absl::flat_hash_map<absl::string_view, TensorBuffer>
+                       &src_kv_cache_buffers,
+                   const absl::flat_hash_map<absl::string_view, TensorBuffer>
+                       &dst_kv_cache_buffers) {
+  for (const auto &[name, src_buffer] : src_kv_cache_buffers) {
     if (!dst_kv_cache_buffers.contains(name)) {
       return absl::FailedPreconditionError(
           absl::StrCat("KV cache buffer ", name, " not found."));
     }
-    const auto& dst_buffer = dst_kv_cache_buffers.at(name);
+    const auto &dst_buffer = dst_kv_cache_buffers.at(name);
     LITERT_ASSIGN_OR_RETURN(auto src_buffer_lock_and_addr,
                             TensorBufferScopedLock::Create(
                                 src_buffer, TensorBuffer::LockMode::kRead));
     LITERT_ASSIGN_OR_RETURN(size_t src_buffer_size, src_buffer.PackedSize());
-    const char* src_buffer_ptr =
-        static_cast<const char*>(src_buffer_lock_and_addr.second);
+    const char *src_buffer_ptr =
+        static_cast<const char *>(src_buffer_lock_and_addr.second);
 
     LITERT_ASSIGN_OR_RETURN(auto dst_buffer_lock_and_addr,
                             TensorBufferScopedLock::Create(
                                 dst_buffer, TensorBuffer::LockMode::kWrite));
     LITERT_ASSIGN_OR_RETURN(size_t dst_buffer_size, dst_buffer.PackedSize());
-    char* dst_buffer_ptr =
-        static_cast<char*>(const_cast<void*>(dst_buffer_lock_and_addr.second));
+    char *dst_buffer_ptr = static_cast<char *>(
+        const_cast<void *>(dst_buffer_lock_and_addr.second));
     // This copy is based on the assumption that the KV cache buffers are in the
     // layout of [batch * X, ...] or [1, batch * X, ...] where X could be 1 or
     // more and X doesn't make values interleaved across batches which is true
@@ -170,12 +186,12 @@ absl::Status CopyKvCacheBuffers(
   return absl::OkStatus();
 }
 
-absl::StatusOr<int> GetDynamicDimIndex(const Model& model,
+absl::StatusOr<int> GetDynamicDimIndex(const Model &model,
                                        absl::string_view signature,
                                        absl::string_view tensor_name) {
-  LITERT_ASSIGN_OR_RETURN(const SimpleSignature& sig,
+  LITERT_ASSIGN_OR_RETURN(const SimpleSignature &sig,
                           model.FindSignature(signature));
-  LITERT_ASSIGN_OR_RETURN(const SimpleTensor& tensor,
+  LITERT_ASSIGN_OR_RETURN(const SimpleTensor &tensor,
                           sig.InputTensor(tensor_name));
   LITERT_ASSIGN_OR_RETURN(const RankedTensorType ranked_tensor_type,
                           tensor.RankedTensorType());
@@ -188,12 +204,12 @@ absl::StatusOr<int> GetDynamicDimIndex(const Model& model,
   return absl::InvalidArgumentError("No dynamic dimension found.");
 }
 
-absl::StatusOr<bool> HasDynamicDim(const Model& model,
+absl::StatusOr<bool> HasDynamicDim(const Model &model,
                                    absl::string_view signature,
                                    absl::string_view tensor_name) {
-  LITERT_ASSIGN_OR_RETURN(const SimpleSignature& sig,
+  LITERT_ASSIGN_OR_RETURN(const SimpleSignature &sig,
                           model.FindSignature(signature));
-  LITERT_ASSIGN_OR_RETURN(const SimpleTensor& tensor,
+  LITERT_ASSIGN_OR_RETURN(const SimpleTensor &tensor,
                           sig.InputTensor(tensor_name));
   LITERT_ASSIGN_OR_RETURN(const RankedTensorType ranked_tensor_type,
                           tensor.RankedTensorType());
@@ -206,13 +222,13 @@ absl::StatusOr<bool> HasDynamicDim(const Model& model,
   return false;
 }
 
-absl::Status ResolveDynamicShape(const Model& model,
-                                 CompiledModel& compiled_model,
+absl::Status ResolveDynamicShape(const Model &model,
+                                 CompiledModel &compiled_model,
                                  absl::string_view signature,
                                  absl::string_view tensor_name, int new_value) {
-  LITERT_ASSIGN_OR_RETURN(const SimpleSignature& sig,
+  LITERT_ASSIGN_OR_RETURN(const SimpleSignature &sig,
                           model.FindSignature(signature));
-  LITERT_ASSIGN_OR_RETURN(const SimpleTensor& tensor,
+  LITERT_ASSIGN_OR_RETURN(const SimpleTensor &tensor,
                           sig.InputTensor(tensor_name));
   LITERT_ASSIGN_OR_RETURN(const RankedTensorType ranked_tensor_type,
                           tensor.RankedTensorType());
@@ -238,10 +254,10 @@ absl::Status ResolveDynamicShape(const Model& model,
   return absl::OkStatus();
 }
 
-absl::StatusOr<TensorBuffer> ResizeKVCacheTensorBuffer(
-    Environment& env, TensorBuffer& tensor_buffer, int dynamic_dim_index,
-    int num_entries_to_insert) {
-  LITERT_ASSIGN_OR_RETURN(const RankedTensorType& tensor_type,
+absl::StatusOr<TensorBuffer>
+ResizeKVCacheTensorBuffer(Environment &env, TensorBuffer &tensor_buffer,
+                          int dynamic_dim_index, int num_entries_to_insert) {
+  LITERT_ASSIGN_OR_RETURN(const RankedTensorType &tensor_type,
                           tensor_buffer.TensorType());
   RET_CHECK(!tensor_type.Layout().HasStrides());
   auto dimensions = tensor_type.Layout().Dimensions();
@@ -269,14 +285,14 @@ absl::StatusOr<TensorBuffer> ResizeKVCacheTensorBuffer(
   LITERT_ASSIGN_OR_RETURN(auto tensor_buffer_lock_and_addr,
                           TensorBufferScopedLock::Create(
                               tensor_buffer, TensorBuffer::LockMode::kRead));
-  auto* tensor_buffer_ptr =
-      static_cast<uint8_t*>(tensor_buffer_lock_and_addr.second);
+  auto *tensor_buffer_ptr =
+      static_cast<uint8_t *>(tensor_buffer_lock_and_addr.second);
   LITERT_ASSIGN_OR_RETURN(
       auto new_tensor_buffer_lock_and_addr,
       TensorBufferScopedLock::Create(new_tensor_buffer,
                                      TensorBuffer::LockMode::kWrite));
-  auto* new_tensor_buffer_ptr =
-      static_cast<uint8_t*>(new_tensor_buffer_lock_and_addr.second);
+  auto *new_tensor_buffer_ptr =
+      static_cast<uint8_t *>(new_tensor_buffer_lock_and_addr.second);
   std::optional<size_t> element_size = GetByteWidth(tensor_type.ElementType());
   RET_CHECK(element_size.has_value());
 
@@ -291,7 +307,7 @@ absl::StatusOr<TensorBuffer> ResizeKVCacheTensorBuffer(
 // type is the same as the input tensor type, except the first dimension is the
 // number of tokens.
 absl::StatusOr<RankedTensorType> GetEmbeddingLookupOutputTensorType(
-    int num_tokens, const RankedTensorType& output_element_type) {
+    int num_tokens, const RankedTensorType &output_element_type) {
   if (num_tokens == 1) {
     return output_element_type;
   } else if (num_tokens == 0) {
@@ -299,7 +315,7 @@ absl::StatusOr<RankedTensorType> GetEmbeddingLookupOutputTensorType(
         "Number of tokens must be greater than 0.");
   }
 
-  const auto& dims = output_element_type.Layout().Dimensions();
+  const auto &dims = output_element_type.Layout().Dimensions();
   if (dims.size() < 3) {
     return absl::InvalidArgumentError("Tensor type must have rank 3 or more.");
   }
@@ -322,9 +338,10 @@ absl::Span<const T> GetSpanForChunk(absl::Span<T> span, int num_chunks,
   return span.subspan(chunk_size * chunk_index, chunk_size);
 }
 
-absl::StatusOr<TensorBuffer> CreateFP16OutputBuffer(
-    Environment& env, CompiledModel& compiled_model, size_t signature_index,
-    absl::string_view output_name, size_t output_index) {
+absl::StatusOr<TensorBuffer>
+CreateFP16OutputBuffer(Environment &env, CompiledModel &compiled_model,
+                       size_t signature_index, absl::string_view output_name,
+                       size_t output_index) {
   LITERT_ASSIGN_OR_RETURN(
       std::vector<Layout> runtime_layouts,
       compiled_model.GetOutputTensorLayouts(signature_index,
@@ -354,13 +371,25 @@ absl::StatusOr<TensorBuffer> CreateFP16OutputBuffer(
   return buffer;
 }
 
-}  // namespace
+} // namespace
+
+void LlmLiteRtCompiledModelExecutorBase::RecordKvMemoryFootprint() const {
+  int64_t total =
+      SumPackedBytes(kv_cache_buffers_1_) + SumPackedBytes(kv_cache_buffers_2_);
+  if (decode_kv_cache_buffers_1_.has_value()) {
+    total += SumPackedBytes(*decode_kv_cache_buffers_1_);
+  }
+  if (decode_kv_cache_buffers_2_.has_value()) {
+    total += SumPackedBytes(*decode_kv_cache_buffers_2_);
+  }
+  SetModelKvCacheBytes(total);
+}
 
 absl::Status LlmLiteRtCompiledModelExecutorBase::CreatePrefillInputBuffers(
     absl::string_view prefill_signature, int sequence_length,
     int context_length,
-    absl::flat_hash_map<absl::string_view, TensorBuffer>&
-        prefill_input_buffers) {
+    absl::flat_hash_map<absl::string_view, TensorBuffer>
+        &prefill_input_buffers) {
   auto dyn_shape_resolver = [&](absl::string_view tensor_name) -> absl::Status {
     return ResolveDynamicShape(model_, *compiled_model_, prefill_signature,
                                tensor_name, sequence_length);
@@ -436,8 +465,8 @@ absl::Status LlmLiteRtCompiledModelExecutorBase::CreatePrefillInputBuffers(
 }
 
 absl::Status LlmLiteRtCompiledModelExecutorBase::FillInputBufferWithToken(
-    const std::vector<std::shared_ptr<TokenData>>& unprocessed_token,
-    TensorBuffer& input_buffer, bool is_per_layer_embedding) {
+    const std::vector<std::shared_ptr<TokenData>> &unprocessed_token,
+    TensorBuffer &input_buffer, bool is_per_layer_embedding) {
   if (unprocessed_token.empty()) {
     return absl::InvalidArgumentError("Unprocessed token is null.");
   }
@@ -447,15 +476,15 @@ absl::Status LlmLiteRtCompiledModelExecutorBase::FillInputBufferWithToken(
                               input_buffer, TensorBuffer::LockMode::kWrite));
   LITERT_ASSIGN_OR_RETURN(size_t packed_size, input_buffer.PackedSize());
   size_t stride = packed_size / unprocessed_token.size();
-  char* input_buffer_ptr =
-      static_cast<char*>(input_buffer_lock_and_addr.second);
-  for (const auto& token : unprocessed_token) {
+  char *input_buffer_ptr =
+      static_cast<char *>(input_buffer_lock_and_addr.second);
+  for (const auto &token : unprocessed_token) {
     size_t size_to_fill = 0;
     if (token->embedding().empty()) {
       size_to_fill = sizeof(int32_t);
       RET_CHECK_GE(stride, size_to_fill);
       // If the token has no embedding, the input_buffer should takes token id.
-      *reinterpret_cast<int32_t*>(input_buffer_ptr) = token->id();
+      *reinterpret_cast<int32_t *>(input_buffer_ptr) = token->id();
     } else if (is_per_layer_embedding) {
       size_to_fill = token->per_layer_embedding().size() * sizeof(float);
       RET_CHECK_GE(stride, size_to_fill);
@@ -477,7 +506,7 @@ absl::Status LlmLiteRtCompiledModelExecutorBase::FillInputBufferWithToken(
 
 absl::Status LlmLiteRtCompiledModelExecutorBase::RollBackProcessedTokens() {
   int current_step = llm_context_->runtime_state().current_step;
-  ProcessedTokens& processed_tokens =
+  ProcessedTokens &processed_tokens =
       llm_context_->processed_context().processed_tokens();
   if (current_step == processed_tokens.TokenCount()) {
     return absl::OkStatus();
@@ -542,13 +571,13 @@ absl::Status LlmLiteRtCompiledModelExecutorBase::PrepareFirstPrefillAfterDecode(
 
 absl::Status LlmLiteRtCompiledModelExecutorBase::PrefillInternal(
     absl::string_view prefill_signature,
-    absl::flat_hash_map<absl::string_view, TensorBuffer>& prefill_input_buffers,
+    absl::flat_hash_map<absl::string_view, TensorBuffer> &prefill_input_buffers,
     Span<const int> ids, bool async) {
   RETURN_IF_ERROR(RollBackProcessedTokens());
 
   {
     // Fill the input buffers with scoped locks.
-    auto& prefill_input_pos =
+    auto &prefill_input_pos =
         prefill_input_buffers[signatures_.input_positions];
     LITERT_ASSIGN_OR_RETURN(auto prefill_input_pos_size,
                             prefill_input_pos.PackedSize());
@@ -556,8 +585,8 @@ absl::Status LlmLiteRtCompiledModelExecutorBase::PrefillInternal(
         auto prefill_input_pos_lock_and_addr,
         TensorBufferScopedLock::Create(prefill_input_pos,
                                        TensorBuffer::LockMode::kWrite));
-    auto* prefill_input_pos_ptr =
-        static_cast<int32_t*>(prefill_input_pos_lock_and_addr.second);
+    auto *prefill_input_pos_ptr =
+        static_cast<int32_t *>(prefill_input_pos_lock_and_addr.second);
 
     memset(prefill_input_pos_ptr, 0, prefill_input_pos_size);
     if (signatures_.input_attn_mask.has_value()) {
@@ -622,14 +651,14 @@ absl::Status LlmLiteRtCompiledModelExecutorBase::PrefillInternal(
           processed_input_tokens);
 
       if (use_token_as_lookup) {
-        auto& prefill_input_buffer =
+        auto &prefill_input_buffer =
             prefill_input_buffers[signatures_.input_tokens];
         LITERT_ASSIGN_OR_RETURN(
             auto prefill_input_lock_and_addr,
             TensorBufferScopedLock::Create(prefill_input_buffer,
                                            TensorBuffer::LockMode::kWrite));
-        int32_t* prefill_input_ptr =
-            static_cast<int32_t*>(prefill_input_lock_and_addr.second);
+        int32_t *prefill_input_ptr =
+            static_cast<int32_t *>(prefill_input_lock_and_addr.second);
         if (!has_pending_input_token) {
           LITERT_ASSIGN_OR_RETURN(auto prefill_input_size,
                                   prefill_input_buffer.PackedSize());
@@ -648,7 +677,7 @@ absl::Status LlmLiteRtCompiledModelExecutorBase::PrefillInternal(
         // If not using token as lookup, we must have input_embeddings. There is
         // no need to create input_embeddings_ptr because TensorBuffer locking
         // and filling is handled by the embedding lookup.
-        TensorBuffer* prefill_input_embeddings_buffer =
+        TensorBuffer *prefill_input_embeddings_buffer =
             &(prefill_input_buffers[signatures_.input_embeddings.value()]);
         RETURN_IF_ERROR(embedding_lookup_->LookupPrefill(
             processed_input_tokens, prefill_input_embeddings_buffer,
@@ -656,7 +685,7 @@ absl::Status LlmLiteRtCompiledModelExecutorBase::PrefillInternal(
 
         // We may have per layer embedding as well.
         if (signatures_.input_per_layer_embeddings) {
-          TensorBuffer* prefill_input_per_layer_embeddings_buffer =
+          TensorBuffer *prefill_input_per_layer_embeddings_buffer =
               &(prefill_input_buffers[signatures_.input_per_layer_embeddings
                                           .value()]);
           RETURN_IF_ERROR(per_layer_embedding_lookup_->LookupPrefill(
@@ -708,19 +737,19 @@ absl::Status LlmLiteRtCompiledModelExecutorBase::PrefillInternal(
 
 absl::Status LlmLiteRtCompiledModelExecutorBase::BindTensorsAndRunPrefill(
     absl::string_view prefill_signature,
-    absl::flat_hash_map<absl::string_view, TensorBuffer>& prefill_input_buffers,
+    absl::flat_hash_map<absl::string_view, TensorBuffer> &prefill_input_buffers,
     bool async) {
   absl::flat_hash_map<absl::string_view, TensorBuffer> input_buffers;
-  for (const auto& [input_name, input_buffer] : prefill_input_buffers) {
+  for (const auto &[input_name, input_buffer] : prefill_input_buffers) {
     LITERT_ASSIGN_OR_RETURN(auto input_buffer_dup, input_buffer.Duplicate());
     input_buffers[input_name] = std::move(input_buffer_dup);
   }
-  for (const auto& [input_name, input_buffer] : *input_kv_cache_buffers_) {
+  for (const auto &[input_name, input_buffer] : *input_kv_cache_buffers_) {
     LITERT_ASSIGN_OR_RETURN(auto input_buffer_dup, input_buffer.Duplicate());
     input_buffers[input_name] = std::move(input_buffer_dup);
   }
   absl::flat_hash_map<absl::string_view, TensorBuffer> output_buffers;
-  for (const auto& [output_name, output_buffer] : *output_kv_cache_buffers_) {
+  for (const auto &[output_name, output_buffer] : *output_kv_cache_buffers_) {
     LITERT_ASSIGN_OR_RETURN(auto output_buffer_dup, output_buffer.Duplicate());
     output_buffer_dup.ClearEvent();
     output_buffers[output_name] = std::move(output_buffer_dup);
@@ -742,7 +771,7 @@ absl::Status LlmLiteRtCompiledModelExecutorBase::BindTensorsAndRunPrefill(
 
 absl::StatusOr<ProcessedTokens::StepAndToken>
 LlmLiteRtCompiledModelExecutorBase::GetTokenToDecode(
-    const ExecutorInputs& inputs) {
+    const ExecutorInputs &inputs) {
   RETURN_IF_ERROR(RollBackProcessedTokens());
 
   if (inputs.GetTextDataPtr().ok()) {
@@ -779,7 +808,7 @@ LlmLiteRtCompiledModelExecutorBase::GetTokenToDecode(
 
   // Here we must have a pending input token to decode that's either coming from
   // the previous prefill or decode, or we just added one from the inputs.
-  for (const auto& token : llm_context_->processed_context()
+  for (const auto &token : llm_context_->processed_context()
                                .processed_tokens()
                                .GetNextUnprocessedToken()
                                .token) {
@@ -803,7 +832,7 @@ LlmLiteRtCompiledModelExecutorBase::GetTokenToDecode(
 
 absl::Status
 LlmLiteRtCompiledModelExecutorBase::ConsumePendingOrAddProcessedToken(
-    const std::vector<std::shared_ptr<TokenData>>& token) {
+    const std::vector<std::shared_ptr<TokenData>> &token) {
   auto status = llm_context_->processed_context()
                     .processed_tokens()
                     .MarkPendingInputTokenAsProcessed();
@@ -819,7 +848,7 @@ LlmLiteRtCompiledModelExecutorBase::ConsumePendingOrAddProcessedToken(
     output_heads = llm_context_->runtime_config().output_heads.value();
   }
   processed_tokens.reserve(output_heads);
-  for (const auto& t : token) {
+  for (const auto &t : token) {
     processed_tokens.push_back(t->id());
   }
   llm_context_->processed_context().processed_tokens().AddProcessedTokens(
@@ -829,8 +858,8 @@ LlmLiteRtCompiledModelExecutorBase::ConsumePendingOrAddProcessedToken(
 }
 
 absl::Status LlmLiteRtCompiledModelExecutorBase::DecodeInternal(
-    const std::vector<std::shared_ptr<TokenData>>& token,
-    TensorBuffer& output_logits) {
+    const std::vector<std::shared_ptr<TokenData>> &token,
+    TensorBuffer &output_logits) {
   int step = llm_context_->runtime_state().current_step - 1;
   if (sampler_ && sampler_->HandlesInput()) {
     // The sampler has already been running decode for this step. Check if
@@ -874,7 +903,8 @@ absl::Status LlmLiteRtCompiledModelExecutorBase::DecodeInternal(
         TensorBufferScopedLock::Create(
             decode_input_buffers_[signatures_.input_positions],
             TensorBuffer::LockMode::kWrite));
-    auto* input_pos_ptr = static_cast<int32_t*>(input_pos_lock_and_addr.second);
+    auto *input_pos_ptr =
+        static_cast<int32_t *>(input_pos_lock_and_addr.second);
     if (input_pos_type.Layout().Dimensions()[0] == 1) {
       *input_pos_ptr = step;
     } else {
@@ -911,18 +941,18 @@ absl::Status LlmLiteRtCompiledModelExecutorBase::DecodeInternal(
 }
 
 absl::Status LlmLiteRtCompiledModelExecutorBase::BindTensorsAndRunDecode(
-    TensorBuffer* output_logits) {
+    TensorBuffer *output_logits) {
   absl::flat_hash_map<absl::string_view, TensorBuffer> decode_input_buffers;
-  for (const auto& [input_name, input_buffer] : decode_input_buffers_) {
+  for (const auto &[input_name, input_buffer] : decode_input_buffers_) {
     LITERT_ASSIGN_OR_RETURN(auto input_buffer_dup, input_buffer.Duplicate());
     decode_input_buffers[input_name] = std::move(input_buffer_dup);
   }
-  for (const auto& [input_name, input_buffer] : *input_kv_cache_buffers_) {
+  for (const auto &[input_name, input_buffer] : *input_kv_cache_buffers_) {
     LITERT_ASSIGN_OR_RETURN(auto input_buffer_dup, input_buffer.Duplicate());
     decode_input_buffers[input_name] = std::move(input_buffer_dup);
   }
   absl::flat_hash_map<absl::string_view, TensorBuffer> decode_output_buffers;
-  for (const auto& [output_name, output_buffer] : decode_output_buffers_) {
+  for (const auto &[output_name, output_buffer] : decode_output_buffers_) {
     // LITERT_ASSIGN_OR_RETURN() causes a compilation error on windows.
     auto output_buffer_dup =
         output_logits && output_name == signatures_.output_logits
@@ -932,7 +962,7 @@ absl::Status LlmLiteRtCompiledModelExecutorBase::BindTensorsAndRunDecode(
     output_buffer_dup->ClearEvent();
     decode_output_buffers[output_name] = std::move(*output_buffer_dup);
   }
-  for (const auto& [output_name, output_buffer] : *output_kv_cache_buffers_) {
+  for (const auto &[output_name, output_buffer] : *output_kv_cache_buffers_) {
     LITERT_ASSIGN_OR_RETURN(auto output_buffer_dup, output_buffer.Duplicate());
     output_buffer_dup.ClearEvent();
     decode_output_buffers[output_name] = std::move(output_buffer_dup);
@@ -950,8 +980,8 @@ absl::Status LlmLiteRtCompiledModelExecutorBase::BindTensorsAndRunDecode(
 }
 
 int LlmLiteRtCompiledModelExecutorBase::BindTensorsAndRunDecodeStatic(
-    void* arg) {
-  auto self = static_cast<LlmLiteRtCompiledModelExecutorBase*>(arg);
+    void *arg) {
+  auto self = static_cast<LlmLiteRtCompiledModelExecutorBase *>(arg);
   // Run decode with default output_logits.
   auto status = self->BindTensorsAndRunDecode(/*output_logits=*/nullptr);
   if (!status.ok()) {
@@ -1001,7 +1031,7 @@ LlmLiteRtCompiledModelExecutorBase::Decode() {
 
 absl::StatusOr<std::vector<std::vector<int>>>
 LlmLiteRtCompiledModelExecutorBase::Decode(
-    const ExecutorDecodeParams& decode_params) {
+    const ExecutorDecodeParams &decode_params) {
 
   std::vector<std::vector<int>> output_tokens_vector;
   if (mtp_drafter_ == nullptr) {
@@ -1100,7 +1130,7 @@ LlmLiteRtCompiledModelExecutorBase::Decode(
   // We must change this when doing drafter based decoding.
   std::vector<int> processed_tokens;
   std::vector<std::shared_ptr<TokenData>> pending_tokens;
-  for (auto& output_head_tokens : output_tokens_vector) {
+  for (auto &output_head_tokens : output_tokens_vector) {
     for (int i = 0; i < output_head_tokens.size(); ++i) {
       // Last token is reserved as pending input token.
       if (i == output_head_tokens.size() - 1) {
@@ -1122,8 +1152,9 @@ LlmLiteRtCompiledModelExecutorBase::Decode(
   return output_tokens_vector;
 }
 
-absl::Status LlmLiteRtCompiledModelExecutorBase::Decode(
-    const ExecutorInputs& inputs, TensorBuffer& output_logits) {
+absl::Status
+LlmLiteRtCompiledModelExecutorBase::Decode(const ExecutorInputs &inputs,
+                                           TensorBuffer &output_logits) {
   RETURN_IF_ERROR(PrepareFirstDecode());
   ASSIGN_OR_RETURN(auto step_and_token, GetTokenToDecode(inputs));
   RETURN_IF_ERROR(DecodeInternal(step_and_token.token, output_logits));
@@ -1132,13 +1163,13 @@ absl::Status LlmLiteRtCompiledModelExecutorBase::Decode(
   return absl::OkStatus();
 }
 
-absl::StatusOr<TensorBuffer> LlmLiteRtCompiledModelExecutorBase::DecodeLogits(
-    const ExecutorInputs& inputs) {
+absl::StatusOr<TensorBuffer>
+LlmLiteRtCompiledModelExecutorBase::DecodeLogits(const ExecutorInputs &inputs) {
   return DecodeLogits(inputs, ExecutorDecodeParams());
 }
 
 absl::StatusOr<TensorBuffer> LlmLiteRtCompiledModelExecutorBase::DecodeLogits(
-    const ExecutorInputs& inputs, const ExecutorDecodeParams& decode_params) {
+    const ExecutorInputs &inputs, const ExecutorDecodeParams &decode_params) {
   LITERT_ASSIGN_OR_RETURN(
       auto output_logits,
       decode_output_buffers_[signatures_.output_logits].Duplicate());
@@ -1158,7 +1189,7 @@ absl::StatusOr<TensorBuffer> LlmLiteRtCompiledModelExecutorBase::DecodeLogits(
     RET_CHECK_EQ(step_and_token.token.size(), output_heads);
     std::vector<int> current_token_ids;
     current_token_ids.reserve(output_heads);
-    for (const auto& token : step_and_token.token) {
+    for (const auto &token : step_and_token.token) {
       current_token_ids.push_back(token->id());
     }
     // Update constraint state only with decode ids.
@@ -1215,7 +1246,7 @@ absl::StatusOr<TensorBuffer> LlmLiteRtCompiledModelExecutorBase::DecodeLogits(
 
   ++llm_context_->runtime_state().current_step;
 
-  const auto& settings = executor_settings_.GetAdvancedSettings();
+  const auto &settings = executor_settings_.GetAdvancedSettings();
   if (settings && settings->num_logits_to_print_after_decode > 0) {
     LogTensor(output_logits, settings->num_logits_to_print_after_decode,
               "Logits")
@@ -1243,7 +1274,7 @@ absl::StatusOr<absl::flat_hash_map<absl::string_view, TensorBuffer>>
 LlmLiteRtCompiledModelExecutorBase::CloneKVCacheBuffers() const {
   absl::flat_hash_map<absl::string_view, TensorBuffer> kv_cache_buffers;
   ASSIGN_OR_RETURN(auto prefill_signature_key, GetPrefillSignatureKey());
-  for (const auto& [name, buffer] : *input_kv_cache_buffers_) {
+  for (const auto &[name, buffer] : *input_kv_cache_buffers_) {
     LITERT_ASSIGN_OR_RETURN(auto buffer_copy, CopyTensorBuffer(env_, buffer));
     kv_cache_buffers[name] = std::move(buffer_copy);
   }
@@ -1251,12 +1282,12 @@ LlmLiteRtCompiledModelExecutorBase::CloneKVCacheBuffers() const {
 }
 
 absl::Status LlmLiteRtCompiledModelExecutorBase::RestoreKVCacheBuffers(
-    const absl::flat_hash_map<absl::string_view, TensorBuffer>&
-        kv_cache_buffers) {
+    const absl::flat_hash_map<absl::string_view, TensorBuffer>
+        &kv_cache_buffers) {
   // TODO: b/452977992: Instead of copying, consider replacing our kv cache
   // buffers the caller's.
   if (!gpu_optimized_single_buffer_cache_) {
-    for (const auto& [name, buffer] : kv_cache_buffers) {
+    for (const auto &[name, buffer] : kv_cache_buffers) {
       RETURN_IF_ERROR(CopyBuffer(buffer, (*input_kv_cache_buffers_)[name]));
     }
   }
@@ -1303,7 +1334,7 @@ absl::Status LlmLiteRtCompiledModelExecutorBase::RestoreContext(
   if (!gpu_optimized_single_buffer_cache_) {
     if (llm_context_->runtime_state().current_step > 0) {
       *input_kv_cache_buffers_ = std::move(
-          static_cast<LlmProcessedContext&>(llm_context_->processed_context())
+          static_cast<LlmProcessedContext &>(llm_context_->processed_context())
               .kv_cache_buffers());
     }
   }
@@ -1335,10 +1366,10 @@ absl::Status LlmLiteRtCompiledModelExecutorBase::InitializeSampler(
   sampler_params.set_p(0.0f);
   sampler_params.set_temperature(1.0f);
   sampler_params.set_seed(0);
-  ASSIGN_OR_RETURN(
-      sampler_,
-      CreateSampler(sampler_backend, output_heads, std::move(sampler_params),
-                    env_.Get(), /*sequence_size=*/1, vocab_size, data_type));
+  ASSIGN_OR_RETURN(sampler_,
+                   CreateSampler(sampler_backend, output_heads,
+                                 std::move(sampler_params), env_.Get(),
+                                 /*sequence_size=*/1, vocab_size, data_type));
 
   // If the sampler can handle input, prepare the input tensors for it.
   sampler_handles_input_ =
@@ -1380,8 +1411,8 @@ absl::Status LlmLiteRtCompiledModelExecutorBase::SwapSamplerInputTensors() {
   return SetSamplerInputHandling(/*reset=*/false);
 }
 
-absl::Status LlmLiteRtCompiledModelExecutorBase::SetSamplerInputHandling(
-    bool reset) {
+absl::Status
+LlmLiteRtCompiledModelExecutorBase::SetSamplerInputHandling(bool reset) {
   if (reset) {
     return sampler_->SetInputTensorsAndInferenceFunc(
         nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr);
@@ -1397,8 +1428,9 @@ absl::Status LlmLiteRtCompiledModelExecutorBase::SetSamplerInputHandling(
       BindTensorsAndRunDecodeStatic, this);
 }
 
-absl::Status LlmLiteRtCompiledModelExecutorBase::SampleLogits(
-    const TensorBuffer& logits, TensorBuffer& ids_tensor) {
+absl::Status
+LlmLiteRtCompiledModelExecutorBase::SampleLogits(const TensorBuffer &logits,
+                                                 TensorBuffer &ids_tensor) {
   if (sampler_ == nullptr) {
     LITERT_ASSIGN_OR_RETURN(auto logits_tensor_type, logits.TensorType());
     ActivationDataType logits_data_type;
@@ -1425,7 +1457,7 @@ absl::Status LlmLiteRtCompiledModelExecutorBase::SampleLogits(
 }
 
 absl::Status LlmLiteRtCompiledModelExecutorBase::UpdateExecutorSettings(
-    const LlmExecutorSettings& executor_settings) {
+    const LlmExecutorSettings &executor_settings) {
   executor_settings_ = executor_settings;
   return absl::OkStatus();
 }
@@ -1482,7 +1514,7 @@ absl::StatusOr<int> LlmLiteRtCompiledModelExecutorBase::GetVocabSize() {
 /* ===========================================================================*/
 
 absl::Status LlmLiteRtCompiledModelExecutorStatic::Prefill(
-    const ExecutorInputs& inputs, const ExecutorPrefillParams& params) {
+    const ExecutorInputs &inputs, const ExecutorPrefillParams &params) {
 
   int output_heads = 1;
   if (llm_context_->runtime_config().output_heads.has_value()) {
@@ -1518,7 +1550,7 @@ absl::Status LlmLiteRtCompiledModelExecutorStatic::Prefill(
   ASSIGN_OR_RETURN(auto work_groups, GetOptimizedPrefillWorkGroups(
                                          prefill_signature_map_, ids.size()));
   for (int i = 0; i < work_groups.size(); ++i) {
-    const auto& prefill_signature = work_groups[i].first;
+    const auto &prefill_signature = work_groups[i].first;
     int prefill_length = work_groups[i].second;
     // Keep track of the signatures that have already had their buffers
     // created only create them once.
@@ -1533,7 +1565,7 @@ absl::Status LlmLiteRtCompiledModelExecutorStatic::Prefill(
       do_prefill_sync_ = std::any_of(
           prefill_input_buffers_[prefill_signature].begin(),
           prefill_input_buffers_[prefill_signature].end(),
-          [](const auto& pair) { return pair.second.IsMetalMemory(); });
+          [](const auto &pair) { return pair.second.IsMetalMemory(); });
     }
     bool async = !*do_prefill_sync_ &&
                  (i < work_groups.size() - 1 || !params.GetWaitForCompletion());
@@ -1556,8 +1588,8 @@ absl::Status LlmLiteRtCompiledModelExecutorStatic::Prefill(
 // Creates a LlmLiteRtCompiledModelExecutorStatic from a LiteRt model.
 absl::StatusOr<std::unique_ptr<LlmLiteRtCompiledModelExecutorStatic>>
 LlmLiteRtCompiledModelExecutorStatic::Create(
-    LlmExecutorSettings executor_settings, Environment& lrt_env,
-    ModelResources& resources) {
+    LlmExecutorSettings executor_settings, Environment &lrt_env,
+    ModelResources &resources) {
   ASSIGN_OR_RETURN(auto litert_model,
                    resources.GetTFLiteModel(ModelType::kTfLitePrefillDecode));
   std::string cache_path = executor_settings.GetCacheDir();
@@ -1602,29 +1634,59 @@ LlmLiteRtCompiledModelExecutorStatic::Create(
   bool gpu_optimized_single_buffer_cache =
       backend == Backend::GPU && signatures.input_int32_param.has_value();
 
-  LITERT_ASSIGN_OR_RETURN(
-      auto compilation_options,
-      CreateCompilationOptions(executor_settings, activation_data_type,
-                               &signatures));
+  LITERT_ASSIGN_OR_RETURN(auto compilation_options,
+                          CreateCompilationOptions(executor_settings,
+                                                   activation_data_type,
+                                                   &signatures));
 
   auto section_offset =
       resources.GetWeightsSectionOffset(ModelType::kTfLitePrefillDecode);
   if (section_offset.ok()) {
     if (backend != Backend::GPU) {
-      return absl::InvalidArgumentError(
-          "Weights section offset is only "
-          "supported for GPU backend.");
+      return absl::InvalidArgumentError("Weights section offset is only "
+                                        "supported for GPU backend.");
     }
     Options::ScopedWeightSectionMap section_map;
-    section_map["tflite_weights"] = {
-        section_offset.value().first,
-        section_offset.value().second - section_offset.value().first};
+    section_map["tflite_weights"] = {section_offset.value().first,
+                                     section_offset.value().second -
+                                         section_offset.value().first};
     ABSL_LOG(INFO) << "section_map: " << section_map["tflite_weights"].offset
                    << " " << section_map["tflite_weights"].length;
     LITERT_ASSIGN_OR_RETURN(auto scoped_file, resources.GetScopedFile());
     compilation_options.SetExternalWeightScopedFile(scoped_file.get(),
                                                     section_map);
   };
+
+  // Model-weight GPU footprint, recorded into the model memory breakdown. This
+  // is the int4-packed weight-data size. On this GPU backend weights are kept
+  // int4 (no fp16 dequant on upload), so this is within a few percent of the
+  // resident weight bytes; the small relayout/padding overhead is not
+  // separable here and falls into the intermediate bucket (see below). Prefer
+  // the external weights section; fall back to the embedded TFLite model buffer
+  // (weights dominate it) for models that bake weights into the graph.
+  int64_t weights_bytes = 0;
+  if (section_offset.ok()) {
+    weights_bytes = static_cast<int64_t>(section_offset.value().second -
+                                         section_offset.value().first);
+  } else if (auto model_buffer = resources.GetTFLiteModelBuffer(
+                 ModelType::kTfLitePrefillDecode);
+             model_buffer.ok()) {
+    weights_bytes = static_cast<int64_t>(model_buffer->size());
+  }
+  if (weights_bytes > 0) {
+    SetModelWeightsBytes(weights_bytes);
+  }
+
+  // Snapshot this process's GPU-resident total (kernel gpu_mem_total, the same
+  // source Perfetto reads) before model compilation. CompiledModel::Create
+  // allocates the entire model footprint on the GPU in one shot -- weights,
+  // graph working/scratch buffers, and the KV cache -- so the delta from here
+  // to the end of this function is the model's true total GPU residency. The
+  // weight/working split happens inside the prebuilt accelerator and is not
+  // observable here; it is recovered at analysis time as
+  // (gpu_mem_resident_total - gpu_mem_weights - gpu_mem_kv_cache). -1 means the
+  // BPF map was unavailable (non-root / SELinux); we then skip the counter.
+  int64_t gpu_mem_before = ReadProcessGpuMemTotalBytes();
 
   std::unique_ptr<CompiledModel> compiled_model;
   {
@@ -1717,10 +1779,10 @@ LlmLiteRtCompiledModelExecutorStatic::Create(
       LITERT_ASSIGN_OR_RETURN(
           size_t signature_index,
           compiled_model->GetSignatureIndex(kDecodeSignatureRunner));
-      LITERT_ASSIGN_OR_RETURN(
-          auto output_buffer,
-          CreateFP16OutputBuffer(lrt_env, *compiled_model, signature_index,
-                                 output_name, i));
+      LITERT_ASSIGN_OR_RETURN(auto output_buffer,
+                              CreateFP16OutputBuffer(lrt_env, *compiled_model,
+                                                     signature_index,
+                                                     output_name, i));
       decode_output_buffers[output_name] = std::move(output_buffer);
     } else {
       LITERT_ASSIGN_OR_RETURN(auto output_buffer,
@@ -1787,7 +1849,7 @@ LlmLiteRtCompiledModelExecutorStatic::Create(
       lrt_env, resources, embedding_lookup, per_layer_embedding_lookup));
   std::unique_ptr<LlmLiteRtMtpDrafter> mtp_drafter;
   {
-    const auto& advanced_settings = executor_settings.GetAdvancedSettings();
+    const auto &advanced_settings = executor_settings.GetAdvancedSettings();
     if (advanced_settings.has_value() &&
         advanced_settings->enable_speculative_decoding) {
       RET_CHECK_NE(embedding_lookup, nullptr);
@@ -1801,6 +1863,15 @@ LlmLiteRtCompiledModelExecutorStatic::Create(
                                         *compiled_model, *embedding_lookup,
                                         ple_manager_opt));
     }
+  }
+
+  // Total model GPU residency: everything CompiledModel::Create and the buffer
+  // setup above allocated (weights + working/scratch + KV). Pairs with
+  // gpu_mem_weights and gpu_mem_kv_cache to break down the otherwise-opaque
+  // gpu_mem_total; the intermediate bucket is the remainder.
+  int64_t gpu_mem_after = ReadProcessGpuMemTotalBytes();
+  if (gpu_mem_before >= 0 && gpu_mem_after >= gpu_mem_before) {
+    SetModelResidentTotalBytes(gpu_mem_after - gpu_mem_before);
   }
 
   return absl::WrapUnique(new LlmLiteRtCompiledModelExecutorStatic(
@@ -1820,7 +1891,7 @@ LlmLiteRtCompiledModelExecutorStatic::Create(
 /* ===========================================================================*/
 
 absl::Status LlmLiteRtCompiledModelExecutorDynamic::Prefill(
-    const ExecutorInputs& inputs, const ExecutorPrefillParams& params) {
+    const ExecutorInputs &inputs, const ExecutorPrefillParams &params) {
 
   // Only accept batch size 1 for now.
   LITERT_RETURN_IF_ERROR(PrepareFirstPrefillAfterDecode(0));
@@ -1848,7 +1919,7 @@ absl::Status LlmLiteRtCompiledModelExecutorDynamic::Prefill(
 }
 
 absl::Status LlmLiteRtCompiledModelExecutorDynamic::PrefillInternal(
-    absl::Span<int> ids, const ExecutorPrefillParams& params) {
+    absl::Span<int> ids, const ExecutorPrefillParams &params) {
   RETURN_IF_ERROR(RollBackProcessedTokens());
   // Check if have a pending input token. Note that 'internal_start_step' is
   // always equal to the number of processed tokens plus 1.
@@ -1875,7 +1946,7 @@ absl::Status LlmLiteRtCompiledModelExecutorDynamic::PrefillInternal(
     bool clear_kv_cache_before_prefill =
         !executor_settings_.GetAdvancedSettings() ||
         executor_settings_.GetAdvancedSettings()->clear_kv_cache_before_prefill;
-    for (const auto& k_cache_input_name : key_cache_input_names_) {
+    for (const auto &k_cache_input_name : key_cache_input_names_) {
       RETURN_IF_ERROR(ResolveDynamicShape(model_, *compiled_model_, "prefill",
                                           k_cache_input_name, prefill_length));
       LITERT_ASSIGN_OR_RETURN(
@@ -1886,7 +1957,7 @@ absl::Status LlmLiteRtCompiledModelExecutorDynamic::PrefillInternal(
       }
       kv_cache_buffers_1_[k_cache_input_name] = std::move(input_buffer);
     }
-    for (const auto& v_cache_input_name : value_cache_input_names_) {
+    for (const auto &v_cache_input_name : value_cache_input_names_) {
       RETURN_IF_ERROR(ResolveDynamicShape(model_, *compiled_model_, "prefill",
                                           v_cache_input_name, prefill_length));
       LITERT_ASSIGN_OR_RETURN(
@@ -1900,9 +1971,9 @@ absl::Status LlmLiteRtCompiledModelExecutorDynamic::PrefillInternal(
   } else {
     {
       RET_CHECK(!kv_cache_buffers_1_.empty());
-      const TensorBuffer& key_buffer =
+      const TensorBuffer &key_buffer =
           kv_cache_buffers_1_[key_cache_input_names_[0]];
-      LITERT_ASSIGN_OR_RETURN(const RankedTensorType& key_buffer_tensor_type,
+      LITERT_ASSIGN_OR_RETURN(const RankedTensorType &key_buffer_tensor_type,
                               key_buffer.TensorType());
       kv_length =
           key_buffer_tensor_type.Layout().Dimensions()[key_dynamic_dim_index_];
@@ -1912,7 +1983,7 @@ absl::Status LlmLiteRtCompiledModelExecutorDynamic::PrefillInternal(
     if (prefill_length > free_kv_entries) {
       int new_kv_seq_len = kv_length + prefill_length;
       int entries_to_add = new_kv_seq_len - kv_length;
-      for (const auto& k_cache_input_name : key_cache_input_names_) {
+      for (const auto &k_cache_input_name : key_cache_input_names_) {
         RETURN_IF_ERROR(ResolveDynamicShape(model_, *compiled_model_, "prefill",
                                             k_cache_input_name,
                                             new_kv_seq_len));
@@ -1921,7 +1992,7 @@ absl::Status LlmLiteRtCompiledModelExecutorDynamic::PrefillInternal(
                              env_, kv_cache_buffers_1_[k_cache_input_name],
                              key_dynamic_dim_index_, entries_to_add));
       }
-      for (const auto& v_cache_input_name : value_cache_input_names_) {
+      for (const auto &v_cache_input_name : value_cache_input_names_) {
         RETURN_IF_ERROR(ResolveDynamicShape(model_, *compiled_model_, "prefill",
                                             v_cache_input_name,
                                             new_kv_seq_len));
@@ -1947,14 +2018,14 @@ absl::Status LlmLiteRtCompiledModelExecutorDynamic::PrefillInternal(
 }
 
 absl::Status LlmLiteRtCompiledModelExecutorDynamic::DecodeInternal(
-    const std::vector<std::shared_ptr<TokenData>>& token,
-    TensorBuffer& output_logits) {
+    const std::vector<std::shared_ptr<TokenData>> &token,
+    TensorBuffer &output_logits) {
   int current_kv_len = 0;
   {
     RET_CHECK(!kv_cache_buffers_1_.empty());
-    const TensorBuffer& key_buffer =
+    const TensorBuffer &key_buffer =
         kv_cache_buffers_1_[key_cache_input_names_[0]];
-    LITERT_ASSIGN_OR_RETURN(const RankedTensorType& key_buffer_tensor_type,
+    LITERT_ASSIGN_OR_RETURN(const RankedTensorType &key_buffer_tensor_type,
                             key_buffer.TensorType());
     current_kv_len =
         key_buffer_tensor_type.Layout().Dimensions()[key_dynamic_dim_index_];
@@ -1963,7 +2034,7 @@ absl::Status LlmLiteRtCompiledModelExecutorDynamic::DecodeInternal(
   if (current_kv_len <= llm_context_->runtime_state().current_step - 1) {
     int entries_to_add = kv_increament_size_;
     int new_kv_len = current_kv_len + entries_to_add;
-    for (const auto& k_cache_input_name : key_cache_input_names_) {
+    for (const auto &k_cache_input_name : key_cache_input_names_) {
       RETURN_IF_ERROR(ResolveDynamicShape(model_, *compiled_model_, "decode",
                                           k_cache_input_name, new_kv_len));
       ASSIGN_OR_RETURN(kv_cache_buffers_1_[k_cache_input_name],
@@ -1971,7 +2042,7 @@ absl::Status LlmLiteRtCompiledModelExecutorDynamic::DecodeInternal(
                            env_, kv_cache_buffers_1_[k_cache_input_name],
                            key_dynamic_dim_index_, entries_to_add));
     }
-    for (const auto& v_cache_input_name : value_cache_input_names_) {
+    for (const auto &v_cache_input_name : value_cache_input_names_) {
       RETURN_IF_ERROR(ResolveDynamicShape(model_, *compiled_model_, "decode",
                                           v_cache_input_name, new_kv_len));
       ASSIGN_OR_RETURN(kv_cache_buffers_1_[v_cache_input_name],
@@ -1998,14 +2069,14 @@ absl::Status LlmLiteRtCompiledModelExecutorDynamic::DecodeInternal(
 // Creates a LlmLiteRtCompiledModelExecutorDynamic from a LiteRt model.
 absl::StatusOr<std::unique_ptr<LlmLiteRtCompiledModelExecutorDynamic>>
 LlmLiteRtCompiledModelExecutorDynamic::Create(
-    LlmExecutorSettings executor_settings, Environment& lrt_env,
-    ModelResources& resources) {
+    LlmExecutorSettings executor_settings, Environment &lrt_env,
+    ModelResources &resources) {
   ASSIGN_OR_RETURN(auto litert_model,
                    resources.GetTFLiteModel(ModelType::kTfLitePrefillDecode));
-  ASSIGN_OR_RETURN(
-      auto compilation_options,
-      CreateCompilationOptions(executor_settings, ActivationDataType::FLOAT32,
-                               /*signatures=*/std::nullopt));
+  ASSIGN_OR_RETURN(auto compilation_options,
+                   CreateCompilationOptions(executor_settings,
+                                            ActivationDataType::FLOAT32,
+                                            /*signatures=*/std::nullopt));
   std::string weight_cache_path = executor_settings.GetCacheDir();
 
   const Backend backend = executor_settings.GetBackend();
@@ -2014,7 +2085,7 @@ LlmLiteRtCompiledModelExecutorDynamic::Create(
   uint32_t kv_increament_size = 0;
   int prefill_chunk_size = -1;
   {
-    ASSIGN_OR_RETURN(const auto& cpu_config,
+    ASSIGN_OR_RETURN(const auto &cpu_config,
                      executor_settings.GetBackendConfig<CpuConfig>());
     kv_increament_size = cpu_config.kv_increment_size;
     prefill_chunk_size = cpu_config.prefill_chunk_size;
@@ -2113,4 +2184,4 @@ LlmLiteRtCompiledModelExecutorDynamic::Create(
       /*logits_data_type=*/LogitsDataType::FLOAT32));
 }
 
-}  // namespace litert::lm
+} // namespace litert::lm

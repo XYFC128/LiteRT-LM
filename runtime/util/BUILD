@@ -779,3 +779,9 @@ cc_test(
         "//runtime/proto:litert_lm_metrics_cc_proto",
     ],
 )
+
+cc_library(
+    name = "gpu_mem_trace",
+    srcs = ["gpu_mem_trace.cc"],
+    hdrs = ["gpu_mem_trace.h"],
+)
